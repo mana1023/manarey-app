@@ -247,6 +247,14 @@ def main():
             _sm.flush_commits()
         except Exception:
             pass
+        # Frenar las cargas en curso de cada pantalla antes de desarmar todo
+        try:
+            for widget in list(app.topLevelWidgets()):
+                parar = getattr(widget, "detener_vistas", None)
+                if callable(parar):
+                    parar()
+        except Exception:
+            pass
         try:
             for widget in list(app.topLevelWidgets()):
                 try:
@@ -553,7 +561,33 @@ def main():
     QTimer.singleShot(50, _deferred_start)
 
     exit_code = app.exec()
-    sys.exit(exit_code)
+
+    # Cierre ordenado: primero confirmar lo que quedo pendiente, despues
+    # terminar el proceso de una. Dejar que Python desarme las ventanas de Qt
+    # una por una hacia el final hace que Windows avise que la app dejo de
+    # funcionar, y encima puede cortar el guardado.
+    try:
+        from models import stock_model as _sm
+
+        _sm.flush_commits()
+    except Exception:
+        pass
+    try:
+        from models import db as _db
+
+        _db.cleanup_connections()
+    except Exception:
+        pass
+    try:
+        logging.shutdown()
+    except Exception:
+        pass
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:
+        pass
+    os._exit(int(exit_code or 0))
 
 
 def _prebuild_all_views(window, splash, app_instance):

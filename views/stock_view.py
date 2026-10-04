@@ -2755,7 +2755,7 @@ class StockView(QMainWindow):
 
         self.main_layout.addWidget(filters_frame)
         # Cargar opciones iniciales (defer para no bloquear UI)
-        QTimer.singleShot(50, self._post_init_load)
+        QTimer.singleShot(50, self, self._post_init_load)
 
     def _post_init_load(self):
         try:
@@ -3518,7 +3518,7 @@ class StockView(QMainWindow):
                 logger.info(
                     f"_fill_table_chunk: {start}->{end}/{total} in {time.perf_counter() - t0:.3f}s"
                 )
-                QTimer.singleShot(10, lambda: self._fill_table_chunk(chunk_size))
+                QTimer.singleShot(10, self, lambda: self._fill_table_chunk(chunk_size))
             else:
                 try:
                     logger.info(
@@ -3530,8 +3530,8 @@ class StockView(QMainWindow):
                     self.table.setUpdatesEnabled(True)
                 except Exception:
                     pass
-                QTimer.singleShot(0, self._highlight_duplicates)
-                QTimer.singleShot(0, self._populate_action_buttons_visible)
+                QTimer.singleShot(0, self, self._highlight_duplicates)
+                QTimer.singleShot(0, self, self._populate_action_buttons_visible)
         except Exception:
             pass
 
@@ -3974,7 +3974,9 @@ class StockView(QMainWindow):
 
             self._pending_interlocal_index = end
             if end < total:
-                QTimer.singleShot(10, lambda: self._fill_interlocal_chunk(chunk_size))
+                QTimer.singleShot(
+                    10, self, lambda: self._fill_interlocal_chunk(chunk_size)
+                )
         except Exception:
             pass
 
@@ -6056,7 +6058,7 @@ class StockView(QMainWindow):
                     except Exception:
                         pass
 
-                QTimer.singleShot(0, _on_done)
+                QTimer.singleShot(0, self, _on_done)
 
             t = threading.Thread(target=_do_db_updates, daemon=True)
             t.start()
@@ -8247,6 +8249,7 @@ class StockView(QMainWindow):
                             ):
                                 QTimer.singleShot(
                                     0,
+                                    self,
                                     lambda rows=selected_rows: self._on_drag_select_price_change(
                                         rows
                                     ),
@@ -11191,7 +11194,7 @@ class StockView(QMainWindow):
                 processed += 1
             # Si quedan elementos, re-agendar el flush pronto
             if self._highlight_clear_queue:
-                QTimer.singleShot(50, self._flush_highlight_queue)
+                QTimer.singleShot(50, self, self._flush_highlight_queue)
         except Exception as e:
             logger.debug(f"No se pudo procesar cola de highlight: {e}")
 

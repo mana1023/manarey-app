@@ -521,6 +521,7 @@ class AdminWindow(QMainWindow):
                 self.child.hide()
             except Exception:
                 pass
+            self._soltar_vista(self.child)
             self.child = None
 
         # si la vista hija soporta un atributo back_command, lo usamos
@@ -549,14 +550,58 @@ class AdminWindow(QMainWindow):
                 self.child.hide()
             except Exception:
                 pass
+            self._soltar_vista(self.child)
             self.child = None
 
     # -------------------------
     # Acciones de los botones
     # -------------------------
+
+    def detener_vistas(self):
+        """Frena las cargas de todas las pantallas antes de cerrar el programa.
+
+        Si Python desarma una pantalla con un hilo vivo, el proceso muere y
+        Windows muestra que la app dejo de funcionar.
+        """
+        vistas = list(getattr(self, "_vistas_guardadas", {}).values())
+        for extra in (getattr(self, "child", None),):
+            if extra is not None and extra not in vistas:
+                vistas.append(extra)
+        hilos = []
+        for win in vistas:
+            try:
+                hilos.extend(self._frenar_vista(win))
+            except Exception:
+                pass
+        import time as _t
+
+        limite = _t.time() + 2.0
+        for t in hilos:
+            try:
+                while t.isRunning() and _t.time() < limite:
+                    t.wait(100)
+            except Exception:
+                pass
+
     def _get_prebuilt(self, key):
-        """Devuelve la vista precargada si existe, o None."""
-        return getattr(self, "_prebuilt", {}).get(key)
+        """Devuelve la vista ya abierta antes (o la precargada), si sirve.
+
+        Se reutiliza la MISMA ventana en vez de crear una nueva cada vez:
+        destruir una pantalla con una carga en curso mataba la app.
+        """
+        win = getattr(self, "_prebuilt", {}).get(key)
+        if win is None:
+            win = getattr(self, "_vistas_guardadas", {}).get(key)
+        if win is None:
+            return None
+        try:
+            import shiboken6
+
+            if not shiboken6.isValid(win):
+                return None
+        except Exception:
+            pass
+        return win
 
     def _open_view_cached(self, key, title, builder, refresher=None):
         """Abre una vista usando caché de vistas precargadas si está disponible."""
@@ -572,6 +617,9 @@ class AdminWindow(QMainWindow):
                         pass
             else:
                 win = builder()
+            if not hasattr(self, "_vistas_guardadas"):
+                self._vistas_guardadas = {}
+            self._vistas_guardadas[key] = win
             self._push_view(win, title)
         except Exception as e:
             QMessageBox.critical(self, "Error", f"No se pudo abrir {title}:\n{e}")
@@ -1366,6 +1414,98 @@ class AdminWindow(QMainWindow):
     # -------------------------
     # Limpieza al cerrar
     # -------------------------
+
+    # ── Volver al menu sin colgar la app ──────────────────────────────────
+    def _frenar_vista(self, win):
+        """Pide a la vista que corta sus cargas en segundo plano."""
+        hilos = []
+        try:
+            from PySide6.QtCore import QThread as _QT
+
+            hilos = list(win.findChildren(_QT))
+        except Exception:
+            pass
+        try:
+            from PySide6.QtCore import QThread as _QT2
+        except Exception:
+            _QT2 = None
+        # Recorrer TODOS los atributos de la vista: algunos hilos no cuelgan
+        # de la ventana y otros viven dentro de una lista.
+        try:
+            valores = list(vars(win).values())
+        except Exception:
+            valores = []
+        for valor in valores:
+            candidatos = valor if isinstance(valor, (list, tuple, set)) else [valor]
+            try:
+                candidatos = list(candidatos)
+            except Exception:
+                continue
+            for t in candidatos:
+                if t is None or _QT2 is None or not isinstance(t, _QT2):
+                    continue
+                if t not in hilos:
+                    hilos.append(t)
+        # Que la vista corte sus cargas, si sabe hacerlo
+        try:
+            parar = getattr(win, "detener_tareas", None)
+            if callable(parar):
+                parar()
+        except Exception:
+            pass
+        for t in hilos:
+            try:
+                if t.isRunning():
+                    t.requestInterruption()
+            except Exception:
+                pass
+        return hilos
+
+    def _soltar_vista(self, win):
+        """Guarda la vista hasta que sus hilos terminen.
+
+        Si Python la libera con un hilo corriendo, Qt mata el proceso y en la
+        PC del local se ve como que la app se congela. Pasaba al volver al
+        menu desde Emitir Boleta.
+        """
+        if win is None:
+            return
+        hilos = self._frenar_vista(win)
+        if not hasattr(self, "_vistas_en_espera"):
+            self._vistas_en_espera = []
+        self._vistas_en_espera.append((win, hilos))
+        try:
+            from PySide6.QtCore import QTimer as _QTimer
+
+            if not hasattr(self, "_timer_liberar"):
+                self._timer_liberar = _QTimer(self)
+                self._timer_liberar.timeout.connect(self._liberar_vistas)
+            if not self._timer_liberar.isActive():
+                self._timer_liberar.start(700)
+        except Exception:
+            pass
+
+    def _liberar_vistas(self):
+        """Suelta las vistas cuyos hilos ya terminaron."""
+        quedan = []
+        for win, hilos in getattr(self, "_vistas_en_espera", []):
+            corriendo = False
+            for t in hilos:
+                try:
+                    if t.isRunning():
+                        corriendo = True
+                        break
+                except Exception:
+                    pass
+            if corriendo:
+                quedan.append((win, hilos))
+        self._vistas_en_espera = quedan
+        if not quedan:
+            try:
+                self._timer_liberar.stop()
+            except Exception:
+                pass
+
     def closeEvent(self, event):
         # intenta cerrar la hija si quedó abierta
         try:
@@ -1424,6 +1564,7 @@ class AdminWindow(QMainWindow):
         try:
             if self.child:
                 self.child.close()
+                self._soltar_vista(self.child)
                 self.child = None
         except Exception:
             pass

@@ -598,6 +598,19 @@ _LOCAL_NAME_CACHE_TS: float = 0.0
 _LOCAL_NAME_CACHE_TTL: float = 300.0  # 5 min
 
 
+# Workers de precarga: viven en el modulo (no en la pantalla) para que
+# cerrar Emitir Boleta no los destruya mientras estan cargando.
+_PREWARM_WORKERS = []
+_PREWARM_HECHO = False
+
+
+def _olvidar_prewarm(w):
+    try:
+        _PREWARM_WORKERS.remove(w)
+    except Exception:
+        pass
+
+
 class ProductLoadWorker(QThread):
     data_loaded = Signal(int, list)
 
@@ -972,7 +985,7 @@ class ProductSelectionDialog(QDialog):
         self._load_filters_pref()
         # Abrir maximizado para aprovechar toda la pantalla disponible
         self.showMaximized()
-        QTimer.singleShot(0, self.load_products)
+        QTimer.singleShot(0, self, self.load_products)
 
     # ──────────────────────────────────────────────────────────────────────────
     # Preferencias de filtros
@@ -1396,7 +1409,7 @@ class ProductSelectionDialog(QDialog):
                 self._is_loading = True
                 self._start_thread(sel_local, self._current_load_id)
                 snap = self._current_load_id
-                QTimer.singleShot(20_000, lambda: self._timeout_guard(snap))
+                QTimer.singleShot(20_000, self, lambda: self._timeout_guard(snap))
         except Exception as e:
             self._is_loading = False
             QMessageBox.critical(self, "Error", f"Error cargando productos: {e}")
@@ -1849,7 +1862,7 @@ class BoletaView(QMainWindow):
         # Pre-calentar caché de productos para que el diálogo abra instantáneo.
         # Carga en background apenas abre la vista, antes de que el usuario haga clic.
         self._prewarm_cache_worker = None
-        QTimer.singleShot(400, self._prewarm_product_cache)
+        QTimer.singleShot(400, self, self._prewarm_product_cache)
 
     def set_back_command(self, cmd):
         self.back_command = cmd
@@ -1863,15 +1876,33 @@ class BoletaView(QMainWindow):
                 btn.clicked.connect(cmd)
             btn.setVisible(bool(cmd))
 
+    def detener_tareas(self):
+        """Corta las cargas en segundo plano, sin esperarlas.
+
+        No se espera a que terminen para no trabar la pantalla: alcanza con
+        avisarles. Quien cierra la vista la mantiene viva hasta que los hilos
+        terminen (ver _soltar_vista en el menu).
+        """
+        try:
+            if self._emit_thread and self._emit_thread.isRunning():
+                self._emit_thread.requestInterruption()
+        except Exception:
+            pass
+        try:
+            self._stop_thread()
+        except Exception:
+            pass
+
+    def hideEvent(self, event):
+        self.detener_tareas()
+        try:
+            super().hideEvent(event)
+        except Exception:
+            pass
+
     def closeEvent(self, event):
-        for w in getattr(self, "_prewarm_workers", []):
-            try:
-                if w and w.isRunning():
-                    w.requestInterruption()
-                    w.quit()
-                    w.wait(500)
-            except Exception:
-                pass
+        # Los workers de precarga son del modulo: siguen solos y se limpian
+        # cuando terminan. No se los espera ni se los destruye desde aca.
         if self._emit_thread and self._emit_thread.isRunning():
             try:
                 self._emit_thread.requestInterruption()
@@ -1887,6 +1918,10 @@ class BoletaView(QMainWindow):
         saturar la conexión. Cuando cada uno termina, guarda en _dialog_product_cache.
         """
         try:
+            global _PREWARM_HECHO
+            if _PREWARM_HECHO:
+                return
+            _PREWARM_HECHO = True
             all_locals = []
             if self.local:
                 all_locals.append(self.local)
@@ -1897,7 +1932,9 @@ class BoletaView(QMainWindow):
 
             self._prewarm_workers = []
             for i, loc in enumerate(all_locals):
-                QTimer.singleShot(i * 350, lambda l=loc: self._prewarm_one_local(l))
+                QTimer.singleShot(
+                    i * 350, self, lambda l=loc: self._prewarm_one_local(l)
+                )
         except Exception:
             pass
 
@@ -1907,10 +1944,13 @@ class BoletaView(QMainWindow):
             cache_key = (loc or "__all__").lower()
             if cache_key in _dialog_product_cache:
                 return
+            # OJO: el worker NO puede depender de esta pantalla. Si queda
+            # atado a ella (como atributo o como hijo), al volver al menu Qt
+            # lo destruye en plena carga y mata la app: se ve como congelada.
+            # Por eso vive en una lista del modulo, que dura todo el programa.
             w = ProductLoadWorker(loc, -1)
-            if not hasattr(self, "_prewarm_workers"):
-                self._prewarm_workers = []
-            self._prewarm_workers.append(w)
+            _PREWARM_WORKERS.append(w)
+            w.finished.connect(lambda ww=w: _olvidar_prewarm(ww))
 
             def _on_loaded(load_id, products, _key=cache_key):
                 try:
@@ -2000,7 +2040,7 @@ class BoletaView(QMainWindow):
 
         self._update_totales()
         try:
-            QTimer.singleShot(0, self._force_fullscreen)
+            QTimer.singleShot(0, self, self._force_fullscreen)
         except Exception:
             pass
 
