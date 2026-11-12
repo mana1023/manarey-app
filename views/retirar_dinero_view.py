@@ -8,11 +8,12 @@ retiro, CUANDO y CUANTO dejo en la caja.
 
 from __future__ import annotations
 
+import logging
 import os
 from datetime import datetime
 from typing import Callable, Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QComboBox,
@@ -35,6 +36,8 @@ from PySide6.QtWidgets import (
 
 from models import cierre_caja_model as ccm
 from models import ventas_model as vm
+
+logger = logging.getLogger(__name__)
 
 try:
     import app_theme as _at
@@ -128,6 +131,28 @@ def _fmt_fecha(v, con_hora: bool = True) -> str:
     return dt.strftime("%d/%m %H:%M") if con_hora else dt.strftime("%d/%m/%Y")
 
 
+class _CargaRetiro(QThread):
+    """Junta los datos de la pantalla (~16 consultas a la base) fuera del hilo de la
+    ventana: antes se hacían al abrir y la pantalla quedaba congelada varios segundos.
+    """
+
+    listo = Signal(int, object)
+
+    def __init__(self, funcion, local: str, carga_id: int, parent=None):
+        super().__init__(parent)
+        self._funcion = funcion
+        self._local = local
+        self._carga_id = carga_id
+
+    def run(self):
+        try:
+            datos = self._funcion(self._local)
+        except Exception:
+            logger.exception("Error cargando datos de Retirar dinero")
+            datos = None
+        self.listo.emit(self._carga_id, datos)
+
+
 class RetirarDineroWindow(QMainWindow):
     def __init__(
         self,
@@ -146,6 +171,9 @@ class RetirarDineroWindow(QMainWindow):
         self._quedo_antes = 0.0
         self._para_llevar = 0.0
         self._corte_al_cargar = None
+        self._carga_id = 0
+        self._cargando = False
+        self._hilos: list = []
 
         self.setWindowTitle(f"Retirar dinero — {local}")
         self.setMinimumSize(980, 680)
@@ -404,18 +432,55 @@ class RetirarDineroWindow(QMainWindow):
 
     # ── Carga de datos ──────────────────────────────────────────────────────
     def _refresh(self):
-        self._load_entradas()
-        self._load_gastos()
-        self._load_historial()
+        """Pide los datos en un hilo y los pinta cuando llegan (si no quedaron viejos)."""
+        self._carga_id += 1
+        self._cargando = True
+        try:
+            self._btn_retirar.setEnabled(False)
+            self._btn_retirar.setText("Actualizando…")
+            # Nunca mostrar "$0" mientras se calcula: parece una caja vacía.
+            self._lbl_total.setText("…")
+        except Exception:
+            pass
+        hilo = _CargaRetiro(self._reunir_datos, self.local, self._carga_id, self)
+        hilo.listo.connect(self._on_datos)
+        hilo.finished.connect(lambda h=hilo: self._olvidar_hilo(h))
+        self._hilos.append(hilo)
+        hilo.start()
 
-    def _gastos_pendientes(self) -> list:
+    def _olvidar_hilo(self, hilo):
+        try:
+            self._hilos.remove(hilo)
+        except ValueError:
+            pass
+
+    def _on_datos(self, carga_id: int, datos):
+        if carga_id != self._carga_id:
+            return  # llegó una carga vieja: ya se pidió otra más nueva
+        self._cargando = False
+        if datos is None:
+            self._lbl_conteo.setText(
+                "No se pudo actualizar. Tocá «Actualizar» para reintentar."
+            )
+            self._btn_retirar.setText("Retirar dinero")
+            return
+        self._pintar_entradas(datos)
+        self._load_gastos([] if _es_todos(self.local) else datos["lista_gastos"])
+        self._load_historial(datos["historial"])
+
+    def _gastos_pendientes(self, local: Optional[str] = None, cortes=None) -> list:
         # Solo los gastos posteriores al ultimo retiro de cada local: los de
         # antes ya se descontaron en ese retiro.
-        locales = LOCALES if _es_todos(self.local) else [self.local]
+        local = self.local if local is None else local
+        locales = LOCALES if _es_todos(local) else [local]
         salida = []
         for loc in locales:
             try:
-                corte = vm.get_last_withdrawal_datetime(loc)
+                corte = (
+                    cortes[loc]
+                    if cortes and loc in cortes
+                    else vm.get_last_withdrawal_datetime(loc)
+                )
                 for g in ccm.get_gastos_desde(loc, corte):
                     salida.append(dict(g, local=loc))
             except Exception:
@@ -428,15 +493,26 @@ class RetirarDineroWindow(QMainWindow):
         except Exception:
             return 0.0
 
-    def _load_entradas(self):
+    def _reunir_datos(self, local: str) -> dict:
+        """Todas las consultas de la pantalla. Corre en un hilo: NO toca widgets."""
+        todos = _es_todos(local)
         # En modo "Todos" hay que sumar CADA local con su propio ultimo retiro:
         # usar un solo corte global daba un total mucho menor que el real.
-        locales = LOCALES if _es_todos(self.local) else [self.local]
-        last_dt = vm.get_last_withdrawal_datetime(self.local)
+        locales = LOCALES if todos else [local]
+        cortes: dict = {}
+
+        def corte_de(loc):
+            # Una sola consulta por local en cada carga (antes se repetia 5 veces
+            # y el corte del final podia no coincidir con el usado en los totales).
+            if loc not in cortes:
+                cortes[loc] = vm.get_last_withdrawal_datetime(loc)
+            return cortes[loc]
+
+        last_dt = corte_de(local)
         efectivo = 0.0
         entradas = []
         for loc in locales:
-            corte = vm.get_last_withdrawal_datetime(loc)
+            corte = corte_de(loc)
             try:
                 efectivo += vm.get_cash_earned_since(loc, corte)
             except Exception:
@@ -454,7 +530,7 @@ class RetirarDineroWindow(QMainWindow):
                             continue
                     elif float(e.get("efectivo") or 0) <= 0.009:
                         continue
-                    if _es_todos(self.local):
+                    if todos:
                         e = dict(e, cliente=f"{e.get('cliente') or '-'}  ·  {loc}")
                     entradas.append(e)
             except Exception:
@@ -462,8 +538,8 @@ class RetirarDineroWindow(QMainWindow):
 
         domicilio_total = 0.0
         viejos_cant, viejos_monto = 0, 0.0
-        if _es_local_domicilio(self.local) or _es_todos(self.local):
-            corte_dom = vm.get_last_withdrawal_datetime(_LOCAL_DOMICILIO)
+        if _es_local_domicilio(local) or todos:
+            corte_dom = corte_de(_LOCAL_DOMICILIO)
             try:
                 for c in vm.get_domicilio_pagos_pending():
                     monto = float(c.get("monto_productos") or c.get("monto") or 0)
@@ -529,14 +605,14 @@ class RetirarDineroWindow(QMainWindow):
             except Exception:
                 pass
 
-        self._corte_al_cargar = vm.get_last_withdrawal_datetime(self.local)
+        corte_al_cargar = corte_de(local)
 
         # Lo que el anterior DEJO en la caja sigue estando fisicamente ahi.
         # Si no se cuenta, al contar la plata siempre sobra y no cierra.
         quedo_antes, quien_dejo = 0.0, ""
-        if not _es_todos(self.local):
+        if not todos:
             try:
-                previos = vm.get_cash_withdrawals(self.local, limit=1)
+                previos = vm.get_cash_withdrawals(local, limit=1)
                 if previos:
                     quedo_antes = float(previos[0].get("dejado") or 0)
                     quien_dejo = (previos[0].get("usuario") or "").strip()
@@ -550,6 +626,40 @@ class RetirarDineroWindow(QMainWindow):
                         quedo_antes += float(previos[0].get("dejado") or 0)
                 except Exception:
                     pass
+
+        return {
+            "efectivo": efectivo,
+            "entradas": entradas,
+            "domicilio_total": domicilio_total,
+            "viejos_cant": viejos_cant,
+            "viejos_monto": viejos_monto,
+            "last_dt": last_dt,
+            "corte_al_cargar": corte_al_cargar,
+            "quedo_antes": quedo_antes,
+            "quien_dejo": quien_dejo,
+            "lista_gastos": self._gastos_pendientes(local, cortes),
+            "historial": self._historial_retiros(local),
+        }
+
+    def _historial_retiros(self, local: str) -> list:
+        try:
+            return vm.get_cash_withdrawals(local, limit=50)
+        except Exception:
+            return []
+
+    def _pintar_entradas(self, d: dict):
+        """Muestra los datos ya reunidos (corre en el hilo de la ventana)."""
+        efectivo = d["efectivo"]
+        entradas = d["entradas"]
+        domicilio_total = d["domicilio_total"]
+        viejos_cant = d["viejos_cant"]
+        viejos_monto = d["viejos_monto"]
+        last_dt = d["last_dt"]
+        quedo_antes = d["quedo_antes"]
+        quien_dejo = d["quien_dejo"]
+        lista_gastos = d["lista_gastos"]
+        self._corte_al_cargar = d["corte_al_cargar"]
+
         if quedo_antes > 0.009:
             entradas.insert(
                 0,
@@ -570,7 +680,6 @@ class RetirarDineroWindow(QMainWindow):
                 },
             )
 
-        lista_gastos = self._gastos_pendientes()
         gastos = 0.0
         for g in lista_gastos:
             monto_g = float(g.get("monto") or 0)
@@ -808,16 +917,12 @@ class RetirarDineroWindow(QMainWindow):
         cl.addStretch()
         self._tabla.setCellWidget(r, 3, cont)
 
-    def _load_gastos(self):
+    def _load_gastos(self, gastos: list):
         while self._gastos_box.count():
             item = self._gastos_box.takeAt(0)
             w = item.widget()
             if w:
                 w.deleteLater()
-        try:
-            gastos = [] if _es_todos(self.local) else self._gastos_pendientes()
-        except Exception:
-            gastos = []
         if not gastos:
             lbl = QLabel("No se cargó ningún gasto desde el último retiro.")
             lbl.setStyleSheet(f"color:{MUTED}; font-size:14px; border:none;")
@@ -853,11 +958,7 @@ class RetirarDineroWindow(QMainWindow):
             rl.addWidget(btn)
             self._gastos_box.addWidget(row)
 
-    def _load_historial(self):
-        try:
-            hist = vm.get_cash_withdrawals(self.local, limit=50)
-        except Exception:
-            hist = []
+    def _load_historial(self, hist: list):
         self._tabla_hist.setRowCount(0)
         for w in hist:
             r = self._tabla_hist.rowCount()
@@ -990,6 +1091,11 @@ class RetirarDineroWindow(QMainWindow):
         return True
 
     def _on_retirar(self):
+        if self._cargando:
+            QMessageBox.information(
+                self, "Retirar dinero", "Todavía se están actualizando los números."
+            )
+            return
         if self._total_disponible <= 0:
             QMessageBox.information(
                 self, "Retirar dinero", "No hay plata para retirar."

@@ -2570,6 +2570,35 @@ def sync_combos_for_local(local: str) -> None:
             pass
 
 
+def _marcar_encargos(data: List[dict], local: str) -> List[dict]:
+    """Agrega a cada producto sus encargos abiertos y sube los que ya ingresaron.
+
+    Nunca rompe la carga de stock: ante cualquier error devuelve ``data`` sin cambios.
+    """
+    try:
+        from models import encargos_model as em
+
+        em.sincronizar_ingresos()
+        encargos = em.get_encargos_por_producto(local)
+        if not encargos:
+            return data
+        for p in data:
+            try:
+                info = encargos.get(int(p.get("id") or 0))
+            except Exception:
+                info = None
+            if not info:
+                continue
+            p["encargo_pendiente"] = int(info.get("pendiente") or 0)
+            p["encargo_ingresado"] = int(info.get("ingresado") or 0)
+            p["encargo_clientes"] = list(info.get("clientes") or [])
+        # Orden estable: primero los productos cuyo encargo ya ingresó.
+        return sorted(data, key=lambda p: 0 if p.get("encargo_ingresado") else 1)
+    except Exception:
+        logger.exception("No se pudieron marcar los encargos en el stock")
+        return data
+
+
 def get_stock_filtered(
     local: str,
     search: str = "",
@@ -2580,8 +2609,14 @@ def get_stock_filtered(
     color: str = "",
     codigo: str = "",
     apply_reservas: bool = False,
+    con_encargos: bool = False,
 ) -> List[dict]:
-    """Obtiene stock en forma de lista de dicts usando list_by_local."""
+    """Obtiene stock en forma de lista de dicts usando list_by_local.
+
+    Con ``con_encargos`` marca los productos que tienen encargos abiertos (vendidos sin
+    stock): agrega ``encargo_pendiente`` / ``encargo_ingresado`` (unidades) y
+    ``encargo_clientes``, y deja primero los que ya ingresaron.
+    """
     try:
         try:
             ensure_combo_schema()
@@ -2673,6 +2708,8 @@ def get_stock_filtered(
                     combo_row["combo_id"] = combo_id
         except Exception as e:
             logger.error(f"Error calculando combos: {e}")
+        if con_encargos and local and local not in ("Todos", "Todos los locales"):
+            data = _marcar_encargos(data, local)
         return data
     except Exception as e:
         logger.error(f"Error get_stock_filtered({local}): {e}")
@@ -4921,7 +4958,7 @@ def undo_historial_entry(entry_id: int, username: str) -> Tuple[bool, str]:
             except Exception:
                 return False, f"Campo inseguro: {field}"
             cur.execute(
-                f"UPDATE productos SET {field}=?, updated_at=? WHERE id=?",
+                _sql_ph(f"UPDATE productos SET {field}=?, updated_at=? WHERE id=?"),
                 (old_value, _now_local(), pid),
             )
             _touch_update(conn, pid)
@@ -5040,7 +5077,9 @@ def undo_historial_entry(entry_id: int, username: str) -> Tuple[bool, str]:
                 sets.append("updated_at=?")
                 vals.append(_now_local())
                 vals.append(pid)
-                cur.execute(f"UPDATE productos SET {', '.join(sets)} WHERE id=?", vals)
+                cur.execute(
+                    _sql_ph(f"UPDATE productos SET {', '.join(sets)} WHERE id=?"), vals
+                )
 
                 cur.execute(
                     _sql_ph(

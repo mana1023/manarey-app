@@ -1,4 +1,4 @@
-﻿"""Registro de cambios de precio de productos."""
+"""Registro de cambios de precio de productos."""
 import logging
 from typing import Any, Dict, List
 

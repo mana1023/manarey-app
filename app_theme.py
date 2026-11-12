@@ -31,12 +31,24 @@ def _prefs_path() -> str:
     return os.path.join(os.path.expanduser("~"), ".manarey_prefs", "user_prefs.json")
 
 
+# Caché de las preferencias: is_dark_mode()/get_font_size_px() se llaman decenas de
+# veces por navegación y cada una abría y parseaba el JSON del disco. Se relee solo
+# si el archivo cambió (fecha de modificación o tamaño).
+_PREFS_CACHE = {"key": None, "data": {}}
+
+
 def load_prefs() -> dict:
     try:
         path = _prefs_path()
-        if os.path.exists(path):
-            with open(path, "r", encoding="utf-8") as f:
-                return json.load(f) or {}
+        st = os.stat(path)
+        key = (path, st.st_mtime_ns, st.st_size)
+        if _PREFS_CACHE["key"] == key:
+            return dict(_PREFS_CACHE["data"])
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f) or {}
+        _PREFS_CACHE["key"] = key
+        _PREFS_CACHE["data"] = data
+        return dict(data)
     except Exception:
         pass
     return {}
@@ -56,6 +68,7 @@ def save_pref(key: str, value):
         data[key] = value
         with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
+        _PREFS_CACHE["key"] = None
     except Exception:
         pass
 

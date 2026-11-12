@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
+from models import encargos_model as em
 from models import offline_store
 from models import stock_model as sm
 from models import stock_queue_api as qa
@@ -440,6 +441,12 @@ def ensure_envios_schema() -> Tuple[bool, str]:
             pass
 
         conn.commit()
+        # Columnas de encargos (detalle_ventas). No es fatal: si falla, las ventas
+        # normales siguen andando y solo se rechazan las que traen encargos.
+        try:
+            em.ensure_encargos_schema()
+        except Exception:
+            logger.exception("No se pudo asegurar el esquema de encargos")
         _ENVIO_SCHEMA_OK = True
         _HAS_ENVIO_PAGO_COL = True
         _HAS_REMITO_IMPRESO_COL = True
@@ -816,13 +823,29 @@ def _combo_components_for_item_local(item: Dict, local: str) -> List[Dict[str, i
         return []
 
 
+def _es_encargo_abierto(item: Dict) -> bool:
+    """Línea vendida sin stock que todavía no se entregó (stock sin descontar)."""
+    try:
+        return (
+            int(item.get("encargado") or 0) == 1
+            and str(item.get("encargo_estado") or "") in em.ESTADOS_ABIERTOS
+        )
+    except Exception:
+        return False
+
+
 def _expand_items_for_stock(
     items: List[Dict],
     default_local: str,
     *,
     skip_delivered: bool = False,
+    skip_encargo_abierto: bool = False,
 ) -> List[Dict[str, Any]]:
-    """Convierte items (incluyendo combos) a productos reales para operar stock."""
+    """Convierte items (incluyendo combos) a productos reales para operar stock.
+
+    ``skip_encargo_abierto`` saltea las líneas de encargo que todavía no se entregaron:
+    ese stock nunca salió, así que al cancelar o devolver NO hay que reponerlo.
+    """
     expanded: List[Dict[str, Any]] = []
     for it in items or []:
         if skip_delivered:
@@ -831,6 +854,8 @@ def _expand_items_for_stock(
                     continue
             except Exception:
                 pass
+        if skip_encargo_abierto and _es_encargo_abierto(it):
+            continue
         try:
             qty = int(it.get("cantidad") or 0)
         except Exception:
@@ -2808,6 +2833,26 @@ def completar_pago_sena(
         if pendiente <= 0.0001:
             return False, "La venta ya esta saldada"
 
+        # Si la seña incluye productos encargados, completar el pago es entregarlos:
+        # no se puede hasta que la mercadería haya ingresado (si no, el stock quedaría
+        # en negativo).
+        if incluye_envio == 0 and em.venta_tiene_encargos_abiertos(cur, venta_id):
+            venta_chk = get_venta_detalle(venta_id) or {}
+            items_enc = [
+                it for it in (venta_chk.get("items") or []) if _es_encargo_abierto(it)
+            ]
+            ok_stock, msg_stock = _validate_stock_for_entrega(
+                _expand_items_for_stock(
+                    items_enc, data.get("local") or "", skip_delivered=True
+                )
+            )
+            if not ok_stock:
+                return (
+                    False,
+                    "Hay productos encargados que todavia no ingresaron al stock.\n"
+                    + msg_stock,
+                )
+
         # Actualizar venta: se cobra el resto hoy (usar hora local para evitar desfasajes por TZ del servidor)
         ahora = _now_local()
         update_sql = (
@@ -2865,6 +2910,14 @@ def completar_pago_sena(
                 logger.exception(
                     "No se pudo marcar detalle interlocal al completar seña"
                 )
+            # El decremento de abajo incluye las líneas de encargo: quedan entregadas.
+            try:
+                em.cerrar_encargos_venta(cur, venta_id, "entregado", ahora)
+            except Exception:
+                logger.exception("No se pudo cerrar encargos al completar seña")
+                if is_postgres():
+                    conn.rollback()
+                    return False, "Error cerrando encargos de la venta"
         conn.commit()
 
         if incluye_envio == 0:
@@ -3123,6 +3176,20 @@ def _registrar_venta_online(
         envio_pago_norm = (forma_pago_envio or "").strip()
         entrega_programada_norm = (entrega_programada or "").strip()
 
+        # Encargos: unidades vendidas sin stock. Cada item se parte en su parte normal
+        # y su parte de encargo (esta última no descuenta stock; ver encargos_model).
+        partes_items = em.split_items_for_sale(items, local)
+        if any(es_enc for _, es_enc in partes_items):
+            ok_enc, msg_enc = em.ensure_encargos_schema()
+            if not ok_enc:
+                return (
+                    False,
+                    f"No se pudo preparar el esquema de encargos: {msg_enc}",
+                    None,
+                )
+            nota_enc = em.nota_encargo(partes_items)
+            notas = f"{notas} | {nota_enc}" if notas else nota_enc
+
         conn = get_conn()
         cur = conn.cursor()
         ph = "%s" if is_postgres() else "?"
@@ -3228,7 +3295,7 @@ def _registrar_venta_online(
         to_enqueue = []
         interlocal_items = []
         now_ts = _now_local()
-        for item in items:
+        for item, es_encargo in partes_items:
             stock_local = (item.get("stock_local") or "").strip() or local
             is_combo = _is_combo_item(item)
             combo_id = (
@@ -3240,13 +3307,18 @@ def _registrar_venta_online(
             hold_stock_item = hold_stock
             detail_entregado = 1 if (is_interlocal and not hold_stock_item) else 0
             detail_entrega_fecha = now_ts if detail_entregado == 1 else None
+            # Solo las líneas de encargo llevan las columnas nuevas; las normales se
+            # insertan exactamente igual que antes.
+            enc_cols = ", encargado, encargo_estado" if es_encargo else ""
+            enc_ph = f",{ph},{ph}" if es_encargo else ""
+            enc_vals = (1, "pendiente") if es_encargo else ()
             cur.execute(
                 f"INSERT INTO detalle_ventas ("
                 f"venta_id, producto_id, producto_nombre, producto_material, producto_categoria, producto_fabricante, "
                 f"producto_medida, producto_estado, producto_color, "
                 f"cantidad, precio_unitario, subtotal, stock_local, entrega_local_entregado, entrega_local_fecha, "
-                f"is_combo, combo_id"
-                f") VALUES ({ph},{ph},{ph},{ph},{ph},{ph},{ph},{ph},{ph},{ph},{ph},{ph},{ph},{ph},{ph},{ph},{ph})",
+                f"is_combo, combo_id{enc_cols}"
+                f") VALUES ({ph},{ph},{ph},{ph},{ph},{ph},{ph},{ph},{ph},{ph},{ph},{ph},{ph},{ph},{ph},{ph},{ph}{enc_ph})",
                 (
                     venta_id,
                     item["producto_id"],
@@ -3265,7 +3337,8 @@ def _registrar_venta_online(
                     detail_entrega_fecha,
                     1 if is_combo else 0,
                     combo_id,
-                ),
+                )
+                + enc_vals,
             )
             if is_combo:
                 components = _combo_components_for_item(item)
@@ -3304,7 +3377,8 @@ def _registrar_venta_online(
                             }
                         )
             else:
-                if not hold_stock_item:
+                # Una línea de encargo no descuenta stock: se descuenta al entregarla.
+                if not hold_stock_item and not es_encargo:
                     payload = {
                         "producto_id": int(item["producto_id"]),
                         "delta": int(item["cantidad"]),
@@ -4352,6 +4426,13 @@ def marcar_entrega(
                     except Exception:
                         logger.exception("Error encolando decremento por entrega")
 
+        # Los productos encargados de esta venta se entregaron junto con el envio.
+        if entregado and incluye_envio == 1 and current_entregado == 0:
+            try:
+                em.cerrar_encargos_venta(cur, int(venta_id), "entregado", entrega_fecha)
+            except Exception:
+                logger.exception("No se pudo cerrar encargos al marcar entrega")
+
         # Si hay monto pendiente en una venta con envio, al entregar se cobra automaticamente
         if entregado:
             try:
@@ -4484,6 +4565,143 @@ def marcar_entrega(
         logger.exception("Error marcando entrega")
         try:
             if conn and is_postgres():
+                conn.rollback()
+        except Exception:
+            pass
+        return False, str(e)
+    finally:
+        try:
+            if conn:
+                put_conn(conn)
+        except Exception:
+            pass
+
+
+def entregar_encargo(detalle_id: int, usuario: str = "") -> Tuple[bool, str]:
+    """Entrega al cliente un producto encargado que ya ingresó (retiro en el local).
+
+    Descuenta el stock recién ahora y cierra el encargo ('entregado'). Los encargos de
+    ventas con envío o con seña pendiente NO se entregan acá: siguen su camino
+    (Envíos / completar seña), que además cobra el saldo.
+    """
+    conn = None
+    try:
+        ok, msg = ensure_envios_schema()
+        if not ok:
+            return False, msg
+        ok, msg = em.ensure_encargos_schema()
+        if not ok:
+            return False, msg
+        conn = get_conn()
+        cur = conn.cursor()
+        ph = "%s" if is_postgres() else "?"
+        cur.execute(
+            f"SELECT dv.venta_id, dv.producto_id, dv.cantidad, dv.stock_local, "
+            f"       dv.producto_nombre, dv.encargo_estado, COALESCE(dv.encargado,0), "
+            f"       v.local, v.estado, v.incluye_envio, v.tipo_pago, v.monto_pendiente "
+            f"FROM detalle_ventas dv JOIN ventas v ON v.id = dv.venta_id "
+            f"WHERE dv.id={ph}",
+            (int(detalle_id),),
+        )
+        row = cur.fetchone()
+        if not row:
+            return False, "Encargo no encontrado"
+        (
+            venta_id,
+            pid,
+            qty,
+            stock_local,
+            nombre,
+            estado_enc,
+            es_enc,
+            venta_local,
+            venta_estado,
+            incluye_envio,
+            tipo_pago,
+            monto_pendiente,
+        ) = row
+        if int(es_enc or 0) != 1 or estado_enc not in em.ESTADOS_ABIERTOS:
+            return False, "Ese producto ya no figura como encargo pendiente"
+        if (venta_estado or "").strip().lower() != "completada":
+            return False, "La venta esta cancelada"
+        via = em.via_entrega(
+            {
+                "incluye_envio": incluye_envio,
+                "tipo_pago": tipo_pago,
+                "monto_pendiente": monto_pendiente,
+            }
+        )
+        if via == "envio":
+            return (
+                False,
+                "Este encargo va con envio: se entrega desde la pantalla de Envios.",
+            )
+        if via == "sena":
+            return (
+                False,
+                "La venta tiene una sena pendiente: completa el pago de la sena para entregarlo.",
+            )
+        local_stock = (stock_local or venta_local or "").strip()
+        ok_stock, msg_stock = _validate_stock_for_entrega(
+            [
+                {
+                    "producto_id": int(pid),
+                    "cantidad": int(qty),
+                    "local": local_stock,
+                    "nombre": nombre or "",
+                    "detalle_origen": "",
+                }
+            ]
+        )
+        if not ok_stock:
+            return False, "El producto todavia no ingreso al stock.\n" + msg_stock
+
+        # Reclamar la linea ANTES de descontar: un doble clic no puede entregar dos veces.
+        ahora = _now_local()
+        cur.execute(
+            f"UPDATE detalle_ventas SET encargo_estado='entregado', "
+            f"encargo_cierre_fecha={ph}, entrega_local={ph}, entrega_local_entregado=1, "
+            f"entrega_local_fecha={ph} "
+            f"WHERE id={ph} AND encargo_estado IN ('pendiente','ingresado') "
+            f"AND COALESCE(entrega_local_entregado,0)=0",
+            (ahora, local_stock, ahora, int(detalle_id)),
+        )
+        if int(cur.rowcount or 0) != 1:
+            conn.rollback()
+            return False, "Ese encargo ya fue entregado"
+        conn.commit()
+
+        res = qa.enqueue_op(
+            "decrement",
+            {
+                "producto_id": int(pid),
+                "delta": int(qty),
+                "usuario": usuario or "sistema",
+                "local": local_stock,
+                "detalle": f"Encargo entregado: {nombre or ''}".strip(),
+                "motivo": "encargo",
+                "venta_id": int(venta_id),
+            },
+        )
+        ok_dec, msg_dec = (res if isinstance(res, tuple) else (bool(res), "")) or (
+            False,
+            "",
+        )
+        if not ok_dec:
+            # No se pudo descontar: se reabre el encargo para que no quede entregado sin stock.
+            cur.execute(
+                f"UPDATE detalle_ventas SET encargo_estado={ph}, encargo_cierre_fecha=NULL, "
+                f"entrega_local=NULL, entrega_local_entregado=0, entrega_local_fecha=NULL "
+                f"WHERE id={ph}",
+                (estado_enc, int(detalle_id)),
+            )
+            conn.commit()
+            return False, f"No se pudo descontar el stock: {msg_dec}"
+        return True, "Encargo entregado"
+    except Exception as e:
+        logger.exception("Error entregando encargo")
+        try:
+            if conn:
                 conn.rollback()
         except Exception:
             pass
@@ -4656,6 +4874,11 @@ def anular_entrega_con_devolucion(
             )
         except Exception:
             pass
+        # El stock de los encargos entregados se repuso arriba: vuelven a 'ingresado'.
+        try:
+            em.reabrir_encargos_venta(cur, int(venta_id))
+        except Exception:
+            logger.exception("No se pudo reabrir encargos al anular entrega")
         conn.commit()
         return True, "Entrega anulada"
     except Exception as e:
@@ -4919,7 +5142,10 @@ def cancelar_venta_con_devolucion(
                         it_copy["cantidad"] = min(qty, int(target[pid]))
                         filtered.append(it_copy)
                 items = filtered
-            expanded = _expand_items_for_stock(items, default_local)
+            # Los encargos sin entregar nunca descontaron stock: no hay nada que reponer.
+            expanded = _expand_items_for_stock(
+                items, default_local, skip_encargo_abierto=True
+            )
             for it in expanded:
                 pid = int(it.get("producto_id") or 0)
                 qty = int(it.get("cantidad") or 0)
@@ -4984,6 +5210,11 @@ def cancelar_venta_con_devolucion(
             )
         except Exception:
             pass
+        # Los encargos que seguían abiertos se cierran como cancelados.
+        try:
+            em.cerrar_encargos_venta(cur, int(venta_id), "cancelado", _now_local())
+        except Exception:
+            logger.exception("No se pudo cerrar encargos al cancelar venta")
         conn.commit()
         return True, "Venta cancelada"
     except Exception as e:
@@ -5012,6 +5243,7 @@ def devolver_productos_parcial(
     try:
         if not devolucion_items:
             return False, "No hay productos para devolver"
+        em.ensure_encargos_schema()
         venta = get_venta_detalle(int(venta_id))
         if not venta:
             return False, "Venta no encontrada"
@@ -5044,7 +5276,10 @@ def devolver_productos_parcial(
             if int(it_copy["cantidad"] or 0) > 0:
                 filtered.append(it_copy)
 
-        expanded = _expand_items_for_stock(filtered, default_local)
+        # Un encargo sin entregar no descontó stock: devolverlo no repone nada.
+        expanded = _expand_items_for_stock(
+            filtered, default_local, skip_encargo_abierto=True
+        )
         for it in expanded:
             pid = int(it.get("producto_id") or 0)
             qty = int(it.get("cantidad") or 0)
@@ -5098,6 +5333,8 @@ def devolver_productos_parcial(
                 f"UPDATE ventas SET notas={ph} WHERE id={ph}",
                 (notas_final, int(venta_id)),
             )
+            # Los encargos sin entregar que se devolvieron dejan de estar pendientes.
+            em.cancelar_encargos_por_producto(cur, int(venta_id), target, _now_local())
             conn.commit()
         except Exception:
             try:

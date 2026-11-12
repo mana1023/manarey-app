@@ -5,6 +5,7 @@ import os
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -173,7 +174,7 @@ class UserAdminWindow(QMainWindow):
         self.table.setHorizontalHeaderLabels(
             ["Usuario", "Role", "Local", "Última actividad", "Online"]
         )
-        self.table.setSelectionBehavior(self.table.SelectRows)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         v.addWidget(self.table)
 
         # Pagination
@@ -221,7 +222,7 @@ class UserAdminWindow(QMainWindow):
 
         self.locales_table = QTableWidget(0, 3)
         self.locales_table.setHorizontalHeaderLabels(["Local", "Dirección", "Teléfono"])
-        self.locales_table.setSelectionBehavior(self.locales_table.SelectRows)
+        self.locales_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         locales_layout.addWidget(self.locales_table)
 
         locales_btns = QHBoxLayout()

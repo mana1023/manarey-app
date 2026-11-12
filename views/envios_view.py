@@ -1538,7 +1538,7 @@ class EnviosWindow(QMainWindow):
         header.resizeSection(4, 120)
         header.resizeSection(5, 100)
         header.resizeSection(6, 90)
-        header.resizeSection(7, 140)
+        header.resizeSection(7, 200)
 
         row_meta = []
         blocked_rows = 0
@@ -1598,7 +1598,10 @@ class EnviosWindow(QMainWindow):
 
             allowed = _get_allowed_locals(it)
             if not allowed:
-                empty_lbl = QLabel("SIN STOCK")
+                es_encargo = int(it.get("encargado") or 0) == 1
+                empty_lbl = QLabel(
+                    "ENCARGADO: FALTA MERCADERÍA" if es_encargo else "SIN STOCK"
+                )
                 empty_lbl.setStyleSheet("color:#ef4444;font-weight:700;")
                 empty_lbl.setAlignment(Qt.AlignCenter)
                 table.setCellWidget(row, 7, empty_lbl)

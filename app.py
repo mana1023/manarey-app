@@ -48,7 +48,15 @@ def _bootstrap_qt_paths():
 
 _bootstrap_qt_paths()
 
-from PySide6.QtCore import QCoreApplication, QSharedMemory, Qt, QTimer
+from PySide6.QtCore import (
+    QCoreApplication,
+    QObject,
+    QSharedMemory,
+    Qt,
+    QTimer,
+    Signal,
+    Slot,
+)
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMessageBox, QSplashScreen
 
@@ -166,6 +174,19 @@ def _resource_path(*paths: str) -> str:
 
 
 def _create_splash():
+    """Pantalla de carga animada y genérica (no dice qué se está cargando)."""
+    try:
+        from utils.splash_carga import crear_pantalla_carga
+
+        return crear_pantalla_carga(
+            _resource_path("assets", "images", "logo_manarey.png")
+        )
+    except Exception:
+        pass  # si algo falla, cae al splash estático de siempre
+    return _create_splash_estatico()
+
+
+def _create_splash_estatico():
     pix = QPixmap(520, 320)
     pix.fill(QColor("#0f0f14"))
     painter = QPainter(pix)
@@ -726,6 +747,35 @@ def _prebuild_all_views(window, splash, app_instance):
             pass  # Si falla una vista, el open_* hace fallback a construcción normal
 
 
+class _PuenteActualizacion(QObject):
+    """Lleva el aviso 'hay actualización obligatoria' del hilo de fondo al principal."""
+
+    hay_obligatoria = Signal(object)
+
+    def __init__(self, ventana=None):
+        super().__init__()  # sin padre: vive en el hilo principal
+        self._ventana = ventana
+        self._mostrada = False
+        self.hay_obligatoria.connect(self._mostrar)
+
+    @Slot(object)
+    def _mostrar(self, manifest):
+        if self._mostrada:
+            return  # una sola vez por sesión
+        self._mostrada = True
+        try:
+            from updater import pedir_actualizacion_obligatoria
+
+            pedir_actualizacion_obligatoria(manifest, self._ventana)
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "No se pudo mostrar la actualización obligatoria"
+            )
+
+
+_PUENTE_ACTUALIZACION = None
+
+
 def _post_window_setup(app, window):
     """Aplica escala y lanza threads de background. Llamado tras crear la ventana principal."""
     try:
@@ -778,7 +828,12 @@ def _post_window_setup(app, window):
         except Exception:
             scale = 1.0
 
-        from updater import refresh_update_state
+        from updater import debe_bloquear_por_actualizacion, refresh_update_state
+
+        # Si hay una versión obligatoria, el hilo de fondo avisa al hilo principal
+        # (los diálogos solo se pueden abrir desde ahí).
+        global _PUENTE_ACTUALIZACION
+        _PUENTE_ACTUALIZACION = _PuenteActualizacion(window)
 
         # Refrescar estado de actualización en background (sin UI)
         def refresh_updates_thread():
@@ -786,7 +841,9 @@ def _post_window_setup(app, window):
                 import time
 
                 time.sleep(2)
-                refresh_update_state()
+                manifest = refresh_update_state()
+                if manifest and debe_bloquear_por_actualizacion(manifest):
+                    _PUENTE_ACTUALIZACION.hay_obligatoria.emit(manifest)
             except Exception:
                 pass
 

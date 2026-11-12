@@ -3,6 +3,7 @@ import logging
 import os
 import socket
 import sqlite3
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -99,14 +100,26 @@ def _parse_db_host() -> Tuple[str, int]:
         return "", 5432
 
 
+# Un 'sí' se recuerda unos segundos: cada llamada abría una conexión TCP nueva (más la
+# resolución de DNS) y se hace en cada venta y desde pantallas. Un 'no' nunca se cachea,
+# así al volver internet se detecta en la próxima consulta.
+_ONLINE_TTL_SEG = 15.0
+_online_ok_hasta = 0.0
+
+
 def is_online(timeout: float = 2.0) -> bool:
+    global _online_ok_hasta
+    if time.monotonic() < _online_ok_hasta:
+        return True
     host, port = _parse_db_host()
     if not host:
         return False
     try:
         with socket.create_connection((host, port), timeout=timeout):
+            _online_ok_hasta = time.monotonic() + _ONLINE_TTL_SEG
             return True
     except Exception:
+        _online_ok_hasta = 0.0
         return False
 
 
@@ -358,9 +371,15 @@ def apply_offline_sale_to_cache(items: List[Dict[str, Any]]) -> None:
                 pid = int(it.get("producto_id") or 0)
                 if not pid:
                     continue
+                # Las unidades vendidas como encargo (sin stock) no descuentan nada.
+                qty_sale = max(
+                    0,
+                    int(it.get("cantidad") or 0)
+                    - int(it.get("cantidad_encargada") or 0),
+                )
                 cur.execute(
                     "UPDATE stock_cache SET cantidad = MAX(0, cantidad - ?) WHERE producto_id = ? AND local = ?",
-                    (int(it.get("cantidad") or 0), pid, loc),
+                    (qty_sale, pid, loc),
                 )
         conn.commit()
     except Exception as e:

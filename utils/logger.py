@@ -1,4 +1,4 @@
-"""
+r"""
 utils/logger.py - Logger estructurado para Manarey.
 
 Caracteristicas:

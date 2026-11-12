@@ -87,11 +87,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from models import encargos_model as em
 from models import offline_store
 from models import stock_model as sm
 from models import ventas_model as vm
 from models.firestore_db import list_products_by_local
 from utils.flow_layout import FlowContainer, FlowLayout
+from utils.fondo_filas import ROL_FONDO, FondoDelegate
 from utils.ui_scale import scale, scale_font
 
 _APPDATA = os.environ.get("APPDATA")
@@ -716,6 +718,22 @@ class ProductLoadWorker(QThread):
                 logger.warning(f"ProductLoadWorker list_products_by_local failed: {e}")
                 products = []
 
+            # Lo que ya está comprometido con encargos no se puede volver a vender:
+            # se resta de la cantidad disponible que ve el vendedor.
+            try:
+                if products:
+                    reservado = em.get_reservado_por_producto(local_arg)
+                    for p in products:
+                        res = int(reservado.get(int(p.get("id") or 0), 0) or 0)
+                        if res > 0:
+                            qty = int(p.get("cantidad") or 0)
+                            p["cantidad_reservada_encargo"] = res
+                            p["cantidad"] = max(0, qty - res)
+            except Exception:
+                logger.exception(
+                    "No se pudo descontar encargos de la cantidad disponible"
+                )
+
             # ── Fallback: caché offline ───────────────────────────────────────
             if not products:
                 try:
@@ -787,6 +805,14 @@ class ProductSelectionModel(QAbstractTableModel):
     def set_cart(self, cart):
         self._cart = cart or {}
 
+    @staticmethod
+    def _encargo_units(p, qty: int) -> int:
+        """Unidades del carrito que exceden el stock (se venden como encargo)."""
+        if int(p.get("is_combo") or 0) == 1:
+            return 0
+        stock = int(p.get("cantidad", 0) or 0)
+        return max(0, qty - stock) if stock >= 0 else 0
+
     def rowCount(self, parent=None):
         return len(self._rows)
 
@@ -840,7 +866,10 @@ class ProductSelectionModel(QAbstractTableModel):
             if col == 11:
                 pid = p.get("id")
                 qty = int(self._cart.get(pid, 0) or 0)
-                return "" if qty <= 0 else str(qty)
+                if qty <= 0:
+                    return ""
+                enc = self._encargo_units(p, qty)
+                return f"{qty} ({enc} enc.)" if enc else str(qty)
         if role == Qt.ForegroundRole:
             try:
                 import app_theme as _at_m
@@ -920,6 +949,8 @@ class ProductSelectionDialog(QDialog):
         self.cart_products: dict = {}
         self.selected_items = None
         self._insufficient_warn_at: dict = {}
+        # Productos que el vendedor ya confirmó vender como encargados (sin stock)
+        self._encargo_ok: set = set()
         self._is_loading = False
         self._load_counter = 0
         self._current_load_id = 0
@@ -954,6 +985,8 @@ class ProductSelectionDialog(QDialog):
                     if pid > 0 and qty > 0:
                         self.cart[pid] = qty
                         self.cart_products[pid] = dict(it)
+                        if int(it.get("cantidad_encargada") or 0) > 0:
+                            self._encargo_ok.add(pid)
             elif isinstance(initial_cart, dict):
                 self.cart = dict(initial_cart)
         except Exception:
@@ -1694,21 +1727,60 @@ class ProductSelectionDialog(QDialog):
             return
         stock = int(product.get("cantidad", 0) or 0)
         qty = self.cart.get(product_id, 0)
-        # Bloquear si no hay stock (0) o si ya se alcanzó el máximo disponible.
-        # stock < 0 se trata como "ilimitado" (ej. combos sin control de stock).
+        # Sin stock (0) o stock máximo alcanzado. stock < 0 se trata como "ilimitado"
+        # (ej. combos sin control de stock).
         if stock >= 0 and qty >= stock:
-            if self._should_warn_insufficient(product_id):
-                msg = (
-                    "Sin stock disponible."
-                    if stock == 0
-                    else f"Stock máximo alcanzado ({stock} unidades)."
-                )
-                QMessageBox.warning(self, "Stock insuficiente", msg)
-            return
+            if not self._puede_encargarse(product):
+                # Combos y stock de otro local: se bloquea como siempre.
+                if self._should_warn_insufficient(product_id):
+                    msg = (
+                        "Sin stock disponible."
+                        if stock == 0
+                        else f"Stock máximo alcanzado ({stock} unidades)."
+                    )
+                    QMessageBox.warning(self, "Stock insuficiente", msg)
+                return
+            if product_id not in self._encargo_ok:
+                # Avisar y dejar vender igual como ENCARGADO (queda pendiente de
+                # mercadería; el stock se descuenta recién al entregarlo).
+                if not self._should_warn_insufficient(product_id):
+                    return
+                if not self._confirmar_encargo(product, stock, qty):
+                    return
+                self._encargo_ok.add(product_id)
         self.cart[product_id] = qty + 1
         self.cart_products[product_id] = product
         self.update_quantity_display(product_id)
         self.accept_btn.setEnabled(True)
+
+    def _puede_encargarse(self, product) -> bool:
+        """Solo productos sueltos del stock del propio local se venden como encargo."""
+        if int(product.get("is_combo") or 0) == 1:
+            return False
+        local_prod = (product.get("local") or product.get("stock_local") or "").strip()
+        return not local_prod or local_prod == self.local
+
+    def _confirmar_encargo(self, product, stock: int, qty: int) -> bool:
+        nombre = (product.get("nombre") or "").strip()
+        hay = (
+            "No hay stock de este producto."
+            if stock <= 0
+            else f"Solo hay {stock} unidad(es) disponibles."
+        )
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Producto sin stock")
+        box.setText(f"«{nombre}»\n{hay}")
+        box.setInformativeText(
+            "¿Venderlo igual como ENCARGADO?\n\n"
+            "Queda pendiente de mercadería: no se descuenta stock ahora. Cuando "
+            "ingrese, aparece resaltado en Stock y se entrega al cliente."
+        )
+        vender = box.addButton("Vender como encargado", QMessageBox.AcceptRole)
+        cancelar = box.addButton("Cancelar", QMessageBox.RejectRole)
+        box.setDefaultButton(cancelar)
+        box.exec()
+        return box.clickedButton() is vender
 
     def decrement_quantity(self, product_id):
         qty = self.cart.get(product_id, 0)
@@ -1717,8 +1789,13 @@ class ProductSelectionDialog(QDialog):
             if new_qty == 0:
                 self.cart.pop(product_id, None)
                 self.cart_products.pop(product_id, None)
+                self._encargo_ok.discard(product_id)
             else:
                 self.cart[product_id] = new_qty
+                prod = self.products_data.get(product_id)
+                if prod is not None and new_qty <= int(prod.get("cantidad", 0) or 0):
+                    # Volvió a entrar en el stock: si vuelve a pasarse, se pregunta de nuevo.
+                    self._encargo_ok.discard(product_id)
         self.update_quantity_display(product_id)
         self.accept_btn.setEnabled(len(self.cart) > 0)
 
@@ -1764,10 +1841,29 @@ class ProductSelectionDialog(QDialog):
                     else self.local
                 )
             )
+            # Stock actual: el de la lista fresca; si el producto vino de un carrito
+            # previo y ya no está en la lista, el que se guardó al elegirlo.
+            fresh = self.products_data.get(pid)
+            if fresh is not None:
+                stock_now = int(fresh.get("cantidad", 0) or 0)
+            else:
+                stock_now = int(
+                    product.get("stock_actual", product.get("cantidad", 0)) or 0
+                )
+            # Unidades que exceden el stock y el vendedor confirmó como encargo.
+            encargada = 0
+            if (
+                pid in self._encargo_ok
+                and stock_now >= 0
+                and qty > stock_now
+                and self._puede_encargarse(product)
+            ):
+                encargada = qty - stock_now
             items.append(
                 {
                     "producto_id": pid,
                     "cantidad": qty,
+                    "cantidad_encargada": encargada,
                     "precio_unitario": float(price_val or 0),
                     "nombre": product.get("nombre", ""),
                     "categoria": product.get("categoria", ""),
@@ -1777,7 +1873,7 @@ class ProductSelectionDialog(QDialog):
                     "color": product.get("color", ""),
                     "fabricante": product.get("fabricante", ""),
                     "stock_local": local_val,
-                    "stock_actual": int(product.get("cantidad", 0) or 0),
+                    "stock_actual": stock_now,
                     "is_combo": int(product.get("is_combo") or 0),
                     "combo_id": int(product.get("combo_id") or pid)
                     if int(product.get("is_combo") or 0)
@@ -2431,6 +2527,7 @@ class BoletaView(QMainWindow):
         card.layout().addLayout(header)
 
         self.products_table = QTableWidget()
+        self.products_table.setItemDelegate(FondoDelegate(self.products_table))
         self.products_table.setColumnCount(6)
         self.products_table.setHorizontalHeaderLabels(
             ["Producto", "Cant", "Precio", "Subtotal", "Local", "Quitar"]
@@ -3367,6 +3464,9 @@ class BoletaView(QMainWindow):
             )
             # Nombre en primera línea, detalles en segunda (más fácil de leer)
             name = f"{nombre}\n{extra}" if extra else nombre
+            enc = int(it.get("cantidad_encargada") or 0)
+            if enc > 0:
+                name = f"{name}\n⏳ ENCARGADO: {enc} un. sin stock (pendiente de mercadería)"
 
             qty = int(it.get("cantidad") or 0)
             precio = int(it.get("precio_unitario") or 0)
@@ -3406,7 +3506,14 @@ class BoletaView(QMainWindow):
             btn.clicked.connect(lambda _, idx=row_idx: self._remove_product_row(idx))
             self.products_table.setCellWidget(row_idx, 5, btn)
 
-            if stock_local and stock_local != self.local:
+            if enc > 0:
+                for c in range(col_count):
+                    item = self.products_table.item(row_idx, c)
+                    if item:
+                        item.setBackground(QColor("#5b3a0a"))
+                        # visible aunque el QSS ignore setBackground (ver utils/fondo_filas)
+                        item.setData(ROL_FONDO, QColor(245, 158, 11, 80))
+            elif stock_local and stock_local != self.local:
                 for c in range(col_count):
                     item = self.products_table.item(row_idx, c)
                     if item:
@@ -3419,7 +3526,9 @@ class BoletaView(QMainWindow):
             row_idx += 1
 
         self.products_table.resizeRowsToContents()
-        self.products_table.update()
+        # PySide6: QAbstractItemView.update() exige un índice y tapa a QWidget.update();
+        # sin esto lanzaba TypeError y la boleta no recalculaba los totales.
+        self.products_table.viewport().update()
 
     def _remove_product_row(self, row: int):
         if row < 0 or row >= self.products_table.rowCount():
@@ -3696,6 +3805,28 @@ class BoletaView(QMainWindow):
         descuento_tipo = None
         if desc_val > 0 and not getattr(self, "_credito_personal_mode", False):
             descuento_tipo = "porcentaje" if desc_tipo == "porcentaje" else "monto"
+
+        # Productos sin stock vendidos como encargados: confirmar antes de emitir.
+        encargados = [
+            it for it in self.cart_items if int(it.get("cantidad_encargada") or 0) > 0
+        ]
+        if encargados:
+            lineas = "\n".join(
+                f"  • {(it.get('nombre') or '').strip()} × "
+                f"{int(it.get('cantidad_encargada') or 0)}"
+                for it in encargados
+            )
+            resp = QMessageBox.question(
+                self,
+                "Productos encargados",
+                "Estos productos NO tienen stock y se venden como ENCARGADOS:\n\n"
+                f"{lineas}\n\n"
+                "Quedan pendientes de mercadería: no se descuenta stock ahora y se "
+                "entregan cuando ingresen. La boleta lo aclara en las notas.\n\n"
+                "¿Emitir la boleta?",
+            )
+            if resp != QMessageBox.Yes:
+                return
 
         payload = {
             "local": self.local,

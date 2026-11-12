@@ -30,202 +30,204 @@ def get_ventas_por_local(
         list: Lista de ventas con toda la información
     """
     conn = get_conn()
-    cur = conn.cursor()
-    ph = "%s" if db_is_pg() else "?"
-
-    # Construir consulta base (sin GROUP_CONCAT para compatibilidad entre motores)
-    query = """
-        SELECT v.*
-        FROM ventas v
-    """
-
-    params = []
-
-    # Filtrar por local solo si no es "Todos"
-    if local and local != "Todos":
-        query += f" WHERE v.local = {ph}"
-        params = [local]
-    else:
-        query += " WHERE 1=1"
-
-    # Solo ventas completadas (o incluir canceladas si se pide)
-    if include_canceladas:
-        query += " AND v.estado IN ('completada','cancelada')"
-    else:
-        query += " AND v.estado = 'completada'"
-
-    # Aplicar filtro de fecha (rango calculado en Python, formato 'YYYY-MM-DD HH:MM:SS')
-    start_ts = end_ts = None
-    now = datetime.now()
-    if fecha_inicio and fecha_fin:
-        try:
-            si = datetime.strptime(fecha_inicio, "%Y-%m-%d")
-            sf = datetime.strptime(fecha_fin, "%Y-%m-%d")
-            start = si.replace(hour=0, minute=0, second=0, microsecond=0)
-            end = sf.replace(hour=23, minute=59, second=59, microsecond=0)
-            start_ts, end_ts = start.strftime("%Y-%m-%d %H:%M:%S"), end.strftime(
-                "%Y-%m-%d %H:%M:%S"
-            )
-        except Exception:
-            start_ts = end_ts = None
-    if fecha_dia:
-        d = None
-        try:
-            d = datetime.strptime(fecha_dia, "%Y-%m-%d")
-        except Exception:
-            try:
-                d = datetime.strptime(fecha_dia, "%d-%m-%Y")
-            except Exception:
-                d = None
-        if d:
-            start = d.replace(hour=0, minute=0, second=0, microsecond=0)
-            end = start + timedelta(days=1)
-            start_ts, end_ts = start.strftime("%Y-%m-%d %H:%M:%S"), end.strftime(
-                "%Y-%m-%d %H:%M:%S"
-            )
-    if not start_ts:
-        if filtro_fecha in ["hoy", "dia"]:
-            start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-            end = start + timedelta(days=1)
-            start_ts, end_ts = start.strftime("%Y-%m-%d %H:%M:%S"), end.strftime(
-                "%Y-%m-%d %H:%M:%S"
-            )
-        elif filtro_fecha == "semana":
-            start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(
-                days=7
-            )
-            end = now.replace(hour=23, minute=59, second=59, microsecond=0)
-            start_ts, end_ts = start.strftime("%Y-%m-%d %H:%M:%S"), end.strftime(
-                "%Y-%m-%d %H:%M:%S"
-            )
-        elif filtro_fecha == "mes":
-            start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(
-                days=30
-            )
-            end = now.replace(hour=23, minute=59, second=59, microsecond=0)
-            start_ts, end_ts = start.strftime("%Y-%m-%d %H:%M:%S"), end.strftime(
-                "%Y-%m-%d %H:%M:%S"
-            )
-
-    if start_ts and end_ts:
-        query += f" AND v.fecha >= {ph} AND v.fecha <= {ph}"
-        params.extend([start_ts, end_ts])
-
-    # Aplicar búsqueda
-    if search:
-        query += f" AND (v.cliente_nombre LIKE {ph} OR v.numero_venta LIKE {ph})"
-        search_pattern = f"%{search}%"
-        params.extend([search_pattern, search_pattern])
-
-    # Completar consulta
-    query += " ORDER BY v.fecha DESC"
-
-    cur.execute(query, tuple(params))
-    columns = [desc[0] for desc in cur.description]
-    ventas = [dict(zip(columns, row)) for row in cur.fetchall()]
-
-    # Detectar existencia de tabla venta_pagos para evitar errores en Postgres
-    has_venta_pagos = False
     try:
-        if db_is_pg():
+        cur = conn.cursor()
+        ph = "%s" if db_is_pg() else "?"
+
+        # Construir consulta base (sin GROUP_CONCAT para compatibilidad entre motores)
+        query = """
+            SELECT v.*
+            FROM ventas v
+        """
+
+        params = []
+
+        # Filtrar por local solo si no es "Todos"
+        if local and local != "Todos":
+            query += f" WHERE v.local = {ph}"
+            params = [local]
+        else:
+            query += " WHERE 1=1"
+
+        # Solo ventas completadas (o incluir canceladas si se pide)
+        if include_canceladas:
+            query += " AND v.estado IN ('completada','cancelada')"
+        else:
+            query += " AND v.estado = 'completada'"
+
+        # Aplicar filtro de fecha (rango calculado en Python, formato 'YYYY-MM-DD HH:MM:SS')
+        start_ts = end_ts = None
+        now = datetime.now()
+        if fecha_inicio and fecha_fin:
             try:
-                cur.execute("SELECT to_regclass('venta_pagos')")
-                r = cur.fetchone()
-                # r puede ser tupla (('venta_pagos',)) o (None,)
-                has_venta_pagos = bool(r and r[0])
+                si = datetime.strptime(fecha_inicio, "%Y-%m-%d")
+                sf = datetime.strptime(fecha_fin, "%Y-%m-%d")
+                start = si.replace(hour=0, minute=0, second=0, microsecond=0)
+                end = sf.replace(hour=23, minute=59, second=59, microsecond=0)
+                start_ts, end_ts = start.strftime("%Y-%m-%d %H:%M:%S"), end.strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                )
+            except Exception:
+                start_ts = end_ts = None
+        if fecha_dia:
+            d = None
+            try:
+                d = datetime.strptime(fecha_dia, "%Y-%m-%d")
             except Exception:
                 try:
-                    if db_is_pg():
-                        conn.rollback()
+                    d = datetime.strptime(fecha_dia, "%d-%m-%Y")
                 except Exception:
-                    pass
-                has_venta_pagos = False
-        else:
-            try:
-                cur.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name='venta_pagos'"
+                    d = None
+            if d:
+                start = d.replace(hour=0, minute=0, second=0, microsecond=0)
+                end = start + timedelta(days=1)
+                start_ts, end_ts = start.strftime("%Y-%m-%d %H:%M:%S"), end.strftime(
+                    "%Y-%m-%d %H:%M:%S"
                 )
-                has_venta_pagos = cur.fetchone() is not None
-            except Exception:
-                has_venta_pagos = False
-    except Exception:
+        if not start_ts:
+            if filtro_fecha in ["hoy", "dia"]:
+                start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+                end = start + timedelta(days=1)
+                start_ts, end_ts = start.strftime("%Y-%m-%d %H:%M:%S"), end.strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                )
+            elif filtro_fecha == "semana":
+                start = now.replace(
+                    hour=0, minute=0, second=0, microsecond=0
+                ) - timedelta(days=7)
+                end = now.replace(hour=23, minute=59, second=59, microsecond=0)
+                start_ts, end_ts = start.strftime("%Y-%m-%d %H:%M:%S"), end.strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                )
+            elif filtro_fecha == "mes":
+                start = now.replace(
+                    hour=0, minute=0, second=0, microsecond=0
+                ) - timedelta(days=30)
+                end = now.replace(hour=23, minute=59, second=59, microsecond=0)
+                start_ts, end_ts = start.strftime("%Y-%m-%d %H:%M:%S"), end.strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                )
+
+        if start_ts and end_ts:
+            query += f" AND v.fecha >= {ph} AND v.fecha <= {ph}"
+            params.extend([start_ts, end_ts])
+
+        # Aplicar búsqueda
+        if search:
+            query += f" AND (v.cliente_nombre LIKE {ph} OR v.numero_venta LIKE {ph})"
+            search_pattern = f"%{search}%"
+            params.extend([search_pattern, search_pattern])
+
+        # Completar consulta
+        query += " ORDER BY v.fecha DESC"
+
+        cur.execute(query, tuple(params))
+        columns = [desc[0] for desc in cur.description]
+        ventas = [dict(zip(columns, row)) for row in cur.fetchall()]
+
+        # Detectar existencia de tabla venta_pagos para evitar errores en Postgres
         has_venta_pagos = False
-
-    # Completar productos_count y productos_lista por cada venta (compatible con Postgres)
-    for v in ventas:
-        cur.execute(
-            f"""
-            SELECT producto_nombre, cantidad, producto_color
-            FROM detalle_ventas
-            WHERE venta_id = {ph}
-            ORDER BY id
-            """,
-            (v["id"],),
-        )
-        det = cur.fetchall()
-        # sqlite3.Row y RealDictRow se comportan como mappings
-        productos_count = len(det)
-        partes = []
-        for r in det:
-            try:
-                nombre = r["producto_nombre"]
-            except Exception:
-                nombre = r[0]
-            try:
-                cantidad = r["cantidad"]
-            except Exception:
-                cantidad = r[1]
-            # Incluir color si existe
-            color = None
-            try:
-                color = r.get("producto_color")
-            except Exception:
+        try:
+            if db_is_pg():
                 try:
-                    color = r[2]
+                    cur.execute("SELECT to_regclass('venta_pagos')")
+                    r = cur.fetchone()
+                    # r puede ser tupla (('venta_pagos',)) o (None,)
+                    has_venta_pagos = bool(r and r[0])
                 except Exception:
-                    color = None
-            if color:
-                partes.append(f"{nombre} [{color}] ({cantidad})")
-            else:
-                partes.append(f"{nombre} ({cantidad})")
-        v["productos_count"] = productos_count
-        v["productos_lista"] = ", ".join(partes)
-
-        # Adjuntar pagos por forma (si existen) para soportar pago dividido
-        if has_venta_pagos:
-            try:
-                cur.execute(
-                    f"""
-                    SELECT forma, monto
-                    FROM venta_pagos
-                    WHERE venta_id = {ph}
-                    ORDER BY id
-                    """,
-                    (v["id"],),
-                )
-                pagos_rows = cur.fetchall()
-                pagos = []
-                for pr in pagos_rows:
                     try:
-                        pagos.append(
-                            {"forma": pr["forma"], "monto": float(pr["monto"])}
-                        )
+                        if db_is_pg():
+                            conn.rollback()
                     except Exception:
-                        pagos.append({"forma": pr[0], "monto": float(pr[1])})
-                v["pagos"] = pagos
-            except Exception:
-                # En Postgres, tras un error, limpiar estado de transacción
+                        pass
+                    has_venta_pagos = False
+            else:
                 try:
-                    if db_is_pg():
-                        conn.rollback()
+                    cur.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name='venta_pagos'"
+                    )
+                    has_venta_pagos = cur.fetchone() is not None
                 except Exception:
-                    pass
-                v["pagos"] = []
-        else:
-            v["pagos"] = []
+                    has_venta_pagos = False
+        except Exception:
+            has_venta_pagos = False
 
-    put_conn(conn)
-    return ventas
+        # Completar productos_count y productos_lista por cada venta (compatible con Postgres)
+        for v in ventas:
+            cur.execute(
+                f"""
+                SELECT producto_nombre, cantidad, producto_color
+                FROM detalle_ventas
+                WHERE venta_id = {ph}
+                ORDER BY id
+                """,
+                (v["id"],),
+            )
+            det = cur.fetchall()
+            # sqlite3.Row y RealDictRow se comportan como mappings
+            productos_count = len(det)
+            partes = []
+            for r in det:
+                try:
+                    nombre = r["producto_nombre"]
+                except Exception:
+                    nombre = r[0]
+                try:
+                    cantidad = r["cantidad"]
+                except Exception:
+                    cantidad = r[1]
+                # Incluir color si existe
+                color = None
+                try:
+                    color = r.get("producto_color")
+                except Exception:
+                    try:
+                        color = r[2]
+                    except Exception:
+                        color = None
+                if color:
+                    partes.append(f"{nombre} [{color}] ({cantidad})")
+                else:
+                    partes.append(f"{nombre} ({cantidad})")
+            v["productos_count"] = productos_count
+            v["productos_lista"] = ", ".join(partes)
+
+            # Adjuntar pagos por forma (si existen) para soportar pago dividido
+            if has_venta_pagos:
+                try:
+                    cur.execute(
+                        f"""
+                        SELECT forma, monto
+                        FROM venta_pagos
+                        WHERE venta_id = {ph}
+                        ORDER BY id
+                        """,
+                        (v["id"],),
+                    )
+                    pagos_rows = cur.fetchall()
+                    pagos = []
+                    for pr in pagos_rows:
+                        try:
+                            pagos.append(
+                                {"forma": pr["forma"], "monto": float(pr["monto"])}
+                            )
+                        except Exception:
+                            pagos.append({"forma": pr[0], "monto": float(pr[1])})
+                    v["pagos"] = pagos
+                except Exception:
+                    # En Postgres, tras un error, limpiar estado de transacción
+                    try:
+                        if db_is_pg():
+                            conn.rollback()
+                    except Exception:
+                        pass
+                    v["pagos"] = []
+            else:
+                v["pagos"] = []
+
+        return ventas
+    finally:
+        put_conn(conn)
 
 
 def get_ventas_por_local_fast(

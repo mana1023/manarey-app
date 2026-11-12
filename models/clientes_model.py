@@ -1,4 +1,4 @@
-﻿"""CRM bÃ¡sico: clientes de la mueblerÃ­a."""
+"""CRM bÃ¡sico: clientes de la mueblerÃ­a."""
 import logging
 from typing import Any, Dict, List, Optional
 

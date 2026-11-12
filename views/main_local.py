@@ -319,6 +319,7 @@ class LocalWindow(QMainWindow):
     """Panel principal de local — estilo Mueblería Manarey."""
 
     _update_found = Signal(str)  # version string
+    _badge_count = Signal(int)  # mensajes sin leer (-1 = no se pudo consultar)
 
     def __init__(self, username: str, role: str, local: str):
         super().__init__()
@@ -378,6 +379,7 @@ class LocalWindow(QMainWindow):
         # Timers
         self._start_presence_pings()
         self._update_found.connect(self._on_update_found)
+        self._badge_count.connect(self._aplicar_badge)
         QTimer.singleShot(1500, self._check_updates)
         self._messages_timer = QTimer(self)
         self._messages_timer.timeout.connect(self._update_messages_badge)
@@ -763,16 +765,24 @@ class LocalWindow(QMainWindow):
         self.child = win
         self.child.setWindowTitle(title)
 
-        # Propagar tema actual a la sub-vista
+        # Propagar tema actual a la sub-vista. Re-aplicar el tema de TODA la app (las 6
+        # vistas precargadas) cuesta ~0,5 s de pantalla congelada, así que solo se hace
+        # cuando el tema o el tamaño de letra cambiaron desde la última vez.
         try:
             import app_theme as _at
 
-            _at.apply_to_app()  # refresca QApplication global
-            ss = _at.build_stylesheet(_at.is_dark_mode(), _at.get_font_size_px())
-            win.setStyleSheet(ss)  # base para widgets sin estilo propio
-            # Notificar a vistas que soportan refresh_theme
-            if hasattr(win, "refresh_theme"):
-                win.refresh_theme()
+            dark, font_px = _at.is_dark_mode(), _at.get_font_size_px()
+            firma = f"{int(dark)}-{font_px}"
+            if getattr(LocalWindow, "_tema_global", None) != firma:
+                _at.apply_to_app()  # refresca QApplication global
+                LocalWindow._tema_global = firma
+            if win.property("manarey_tema") != firma:
+                ss = _at.build_stylesheet(dark, font_px)
+                win.setStyleSheet(ss)  # base para widgets sin estilo propio
+                # Notificar a vistas que soportan refresh_theme
+                if hasattr(win, "refresh_theme"):
+                    win.refresh_theme()
+                win.setProperty("manarey_tema", firma)
         except Exception:
             pass
 
@@ -1013,7 +1023,8 @@ class LocalWindow(QMainWindow):
             ).HistoryWindow(
                 self.username, self.role, self.local, back_command=self.on_back
             ),
-            refresher=lambda w: w._fetch(),
+            # load() repinta en un hilo; _fetch() consultaba en el hilo de la ventana y descartaba el resultado.
+            refresher=lambda w: w.load(),
         )
 
     def open_ventas_history(self):
@@ -1170,10 +1181,33 @@ class LocalWindow(QMainWindow):
 
     # ── Badges y mensajes ─────────────────────────────────────────────────────
     def _update_messages_badge(self):
+        """Consulta los mensajes sin leer en un hilo (no congela la ventana)."""
+        if getattr(self, "_badge_en_curso", False) or not hasattr(
+            self, "card_problemas"
+        ):
+            return
+        self._badge_en_curso = True
+
+        def _worker():
+            try:
+                unread = int(pm.count_local_unread(self.local))
+            except Exception:
+                unread = -1
+            try:
+                self._badge_count.emit(unread)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _aplicar_badge(self, unread: int):
+        """Muestra el resultado de la consulta (corre en el hilo de la ventana)."""
+        self._badge_en_curso = False
+        if unread < 0:
+            return
         try:
             if not hasattr(self, "card_problemas"):
                 return
-            unread = pm.count_local_unread(self.local)
             prev = getattr(self, "_last_unread_count", -1)
             self.card_problemas.set_title_badge(unread)
             self._last_unread_count = unread
@@ -1321,11 +1355,15 @@ class LocalWindow(QMainWindow):
 
             from models import user_model
 
-            def ping():
+            def _ping_sync():
                 try:
                     user_model.update_last_seen(self.username)
                 except Exception:
                     pass
+
+            def ping():
+                # Es un UPDATE a la base: en un hilo para no congelar la ventana.
+                threading.Thread(target=_ping_sync, daemon=True).start()
 
             ping()
             self._presence_timer = _QT(self)

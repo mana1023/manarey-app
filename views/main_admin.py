@@ -1,11 +1,12 @@
 # views/main_admin.py
 import json
 import os
+import threading
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Tuple
 
-from PySide6.QtCore import QByteArray, QDate, Qt, QTimer, QUrl
+from PySide6.QtCore import QByteArray, QDate, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QApplication,
@@ -108,6 +109,8 @@ class AdminCard(QFrame):
 # Acepta (username, role, local) como pedía login_view.py
 # ----------------------------------------------------------
 class AdminWindow(QMainWindow):
+    _badge_count = Signal(int)  # mensajes sin leer (-1 = no se pudo consultar)
+
     def __init__(self, username: str, role: str, local: str = None):
         super().__init__()
         self.username = username
@@ -298,6 +301,7 @@ class AdminWindow(QMainWindow):
         self._start_presence_pings()
         QTimer.singleShot(1200, self._check_updates)
         QTimer.singleShot(1500, self._notify_new_messages)
+        self._badge_count.connect(self._aplicar_badge)
         self._messages_timer = QTimer(self)
         self._messages_timer.timeout.connect(self._update_messages_badge)
         self._messages_timer.start(60000)
@@ -349,7 +353,7 @@ class AdminWindow(QMainWindow):
         try:
             from models import update_center, user_model
 
-            def ping():
+            def _ping_sync():
                 try:
                     user_model.update_last_seen(self.username)
                 except Exception:
@@ -358,6 +362,10 @@ class AdminWindow(QMainWindow):
                     update_center.latest_update()
                 except Exception:
                     pass
+
+            def ping():
+                # Consultas a la base: en un hilo para no congelar la ventana.
+                threading.Thread(target=_ping_sync, daemon=True).start()
 
             ping()
             self._presence_timer = QTimer(self)
@@ -661,7 +669,8 @@ class AdminWindow(QMainWindow):
                 self.local or "",
                 back_command=self._back_to_menu,
             ),
-            refresher=lambda w: w._fetch(),
+            # load() repinta en un hilo; _fetch() consultaba en el hilo de la ventana y descartaba el resultado.
+            refresher=lambda w: w.load(),
         )
 
     def open_sales_history(self):
@@ -1068,8 +1077,29 @@ class AdminWindow(QMainWindow):
             pass
 
     def _update_messages_badge(self):
+        """Consulta los mensajes sin leer en un hilo (no congela la ventana)."""
+        if getattr(self, "_badge_en_curso", False):
+            return
+        self._badge_en_curso = True
+
+        def _worker():
+            try:
+                unread = int(pm.count_admin_unread(self.username))
+            except Exception:
+                unread = -1
+            try:
+                self._badge_count.emit(unread)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _aplicar_badge(self, unread: int):
+        """Muestra el resultado de la consulta (corre en el hilo de la ventana)."""
+        self._badge_en_curso = False
+        if unread < 0:
+            return
         try:
-            unread = pm.count_admin_unread(self.username)
             if hasattr(self, "card_problemas") and self.card_problemas:
                 self.card_problemas.set_title_badge(unread)
             # Notificar si aumentan mientras está en otra vista

@@ -576,6 +576,25 @@ class VentaCard(QWidget):
             QMessageBox.warning(self, "PDF", f"No se pudo abrir el PDF: {e}")
 
 
+class CajaLocalWorker(QThread):
+    """Calcula 'Dinero en el local' (4-5 consultas a la base) fuera del hilo de la
+    ventana: antes se hacía al armar los totales y la pantalla se congelaba."""
+
+    listo = Signal(int, object)
+
+    def __init__(self, local: str, carga_id: int, parent=None):
+        super().__init__(parent)
+        self._local = local
+        self._carga_id = carga_id
+
+    def run(self):
+        try:
+            total = vm.get_dinero_en_caja(self._local)
+        except Exception:
+            total = None
+        self.listo.emit(self._carga_id, total)
+
+
 class VentasLoadWorker(QThread):
     data_loaded = Signal(int, list, list, list, str, str)
 
@@ -2324,13 +2343,35 @@ class VentasWindow(QMainWindow):
         return float(total_efectivo or 0)
 
     def _refresh_cash_local_total(self, local_arg: str):
+        """Pide 'Dinero en el local' en un hilo; el número se actualiza al llegar."""
+        try:
+            self._cash_carga_id = getattr(self, "_cash_carga_id", 0) + 1
+            if not hasattr(self, "_hilos_caja"):
+                self._hilos_caja = []
+            hilo = CajaLocalWorker(local_arg, self._cash_carga_id, self)
+            hilo.listo.connect(self._on_cash_local_total)
+            hilo.finished.connect(lambda h=hilo: self._olvidar_hilo_caja(h))
+            self._hilos_caja.append(hilo)
+            hilo.start()
+        except Exception:
+            pass
+
+    def _olvidar_hilo_caja(self, hilo):
+        try:
+            self._hilos_caja.remove(hilo)
+        except ValueError:
+            pass
+
+    def _on_cash_local_total(self, carga_id: int, total):
+        if carga_id != getattr(self, "_cash_carga_id", 0) or total is None:
+            return  # llegó una cuenta vieja o falló
         try:
             # Calcular desde el ultimo retiro (no acumulado historico).
             # Esto es correcto: despues de cada retiro la caja queda en 0,
             # por lo que el saldo actual es solo lo ganado desde entonces.
             # Misma cuenta que la pantalla Retirar dinero (antes este numero no
             # sumaba lo que quedo del retiro anterior y no coincidian).
-            self._cash_local_total = vm.get_dinero_en_caja(local_arg)
+            self._cash_local_total = total
 
             # Con el enfoque "desde ultimo retiro" no hay nada que restar
             self._cash_withdrawn_total = 0.0
@@ -3929,7 +3970,13 @@ class VentasWindow(QMainWindow):
                 qty = int(it.get("cantidad") or 0)
             except Exception:
                 qty = 0
-            cb = QCheckBox(f"{nombre} x{qty}")
+            etiqueta = f"{nombre} x{qty}"
+            if int(it.get("encargado") or 0) == 1 and it.get("encargo_estado") in (
+                "pendiente",
+                "ingresado",
+            ):
+                etiqueta += "  (encargado, sin entregar: no repone stock)"
+            cb = QCheckBox(etiqueta)
             cb.setStyleSheet(f"color: {_T('TEXT', '#ECECF1')};")
             if default_checked:
                 cb.setChecked(True)

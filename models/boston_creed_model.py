@@ -1,4 +1,4 @@
-﻿"""Seguimiento interno de operaciones Boston Creed."""
+"""Seguimiento interno de operaciones Boston Creed."""
 import logging
 from datetime import datetime, timedelta
 from typing import Any, Dict, List

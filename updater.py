@@ -891,6 +891,92 @@ def start_update_from_pending(parent_widget=None) -> bool:
     return ok
 
 
+# ── Actualización obligatoria al abrir la app ────────────────────────────────
+# Antes "obligatoria" era solo un botón en el menú y nada obligaba a instalarla: una PC
+# podía quedar meses con una versión vieja (y sus bugs). Ahora, si la versión nueva es
+# obligatoria, se muestra un diálogo que no se puede posponer.
+#
+# Cuidado para no dejar a nadie trabado:
+#  - solo se pide con datos FRESCOS (refresh_update_state respondió); sin internet no molesta.
+#  - si la descarga/instalación falla, la app sigue funcionando.
+#  - se pide como mucho _INTENTOS_OBLIGATORIA veces por versión; si ya se intentó y la app
+#    sigue sin cambiar de versión, deja de bloquear (queda el botón del menú).
+_INTENTOS_OBLIGATORIA = 3
+
+
+def _intentos_obligatoria(version: str) -> int:
+    try:
+        return int((_load_state().get("intentos_obligatoria") or {}).get(version, 0))
+    except Exception:
+        return 0
+
+
+def _anotar_intento_obligatoria(version: str) -> None:
+    state = _load_state()
+    intentos = state.get("intentos_obligatoria")
+    if not isinstance(intentos, dict):
+        intentos = {}
+    intentos[version] = int(intentos.get(version, 0)) + 1
+    # Solo recordamos la versión actual a instalar (no acumular historial)
+    state["intentos_obligatoria"] = {version: intentos[version]}
+    _save_state(state)
+
+
+def debe_bloquear_por_actualizacion(manifest: Optional[Dict[str, Any]]) -> bool:
+    """True si hay una versión nueva obligatoria y todavía corresponde pedirla."""
+    try:
+        if not manifest or not manifest.get("version"):
+            return False
+        if _parse_version(manifest["version"]) <= _parse_version(get_current_version()):
+            return False
+        if not _is_mandatory(manifest):
+            return False
+        return _intentos_obligatoria(str(manifest["version"])) < _INTENTOS_OBLIGATORIA
+    except Exception:
+        return False
+
+
+def pedir_actualizacion_obligatoria(
+    manifest: Dict[str, Any], parent_widget=None
+) -> None:
+    """Muestra el diálogo obligatorio (hilo principal). Cerrarlo cierra la app."""
+    if not debe_bloquear_por_actualizacion(manifest):
+        return
+    version = str(manifest["version"])
+    try:
+        from PySide6.QtWidgets import QApplication, QMessageBox
+
+        from ui.ui_update_dialog import UpdateDialog
+    except Exception as exc:
+        logger.warning("No se pudo armar el diálogo de actualización: %s", exc)
+        return
+
+    dlg = UpdateDialog(parent_widget)
+    dlg.set_update_info(
+        version,
+        manifest.get("notes") or "",
+        mandatory=True,
+        current_version=get_current_version(),
+    )
+    if dlg.exec() != UpdateDialog.Accepted:
+        # No se puede seguir sin actualizar: cierre ordenado (guarda lo pendiente)
+        QApplication.quit()
+        return
+
+    _anotar_intento_obligatoria(version)
+    if _start_update_from_manifest(manifest, parent_widget):
+        return  # el instalador cierra la app por su cuenta
+    try:
+        QMessageBox.warning(
+            parent_widget,
+            "Actualización",
+            "No se pudo descargar la actualización ahora. Podés seguir usando "
+            "Manarey y volver a intentarlo desde el botón «Actualizar» del menú.",
+        )
+    except Exception:
+        pass
+
+
 def check_for_updates(parent_widget=None, show_ui: bool = True) -> None:
     """Chequea updates en base de datos (Supabase) y ofrece instalar.
     Usa UI integrada profesional con estilos de la app.

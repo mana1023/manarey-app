@@ -77,6 +77,7 @@ from PySide6.QtGui import (
     QColor,
     QCursor,
     QFont,
+    QFontMetrics,
     QIntValidator,
     QKeySequence,
     QPainter,
@@ -184,6 +185,7 @@ from styles import (
     ThemeManager,
 )
 from utils.flow_layout import FlowContainer, FlowLayout
+from utils.fondo_filas import ROL_FONDO, FondoDelegate, pintar_fondo
 from utils.ui_scale import scale, scale_font
 from workers.operation_queue import OperationQueue
 from workers.stock_worker import StockWorker
@@ -322,18 +324,25 @@ class ElideDelegate(QStyledItemDelegate):
         text = index.data(Qt.ItemDataRole.DisplayRole)
         if text is None:
             return super().paint(painter, option, index)
+        pintar_fondo(painter, option, index)  # fila de encargo resaltada
         painter.save()
-        fm = option.fontMetrics
+        # La fuente de la celda (negrita en los encargos que ya ingresaron)
+        font = index.data(Qt.ItemDataRole.FontRole) or option.font
+        fm = QFontMetrics(font)
         elided = fm.elidedText(
             str(text), Qt.TextElideMode.ElideRight, option.rect.width() - 8
         )
-        painter.setFont(option.font)
+        painter.setFont(font)
         painter.drawText(
             option.rect.adjusted(4, 0, -4, 0),
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
             elided,
         )
         painter.restore()
+
+
+# Un solo watchdog por programa (antes se creaba uno por cada StockView).
+_WATCHDOG_ACTIVO = False
 
 
 class LoadingThread(QThread):
@@ -396,6 +405,7 @@ class LoadingThread(QThread):
                 self.color,
                 codigo=self.codigo,
                 apply_reservas=self.apply_reservas,
+                con_encargos=True,
             )
             if self.isInterruptionRequested():
                 return
@@ -2163,34 +2173,56 @@ class StockView(QMainWindow):
 
         # Live refresh ligero (solo actualiza filas cambiadas) - desactivado para evitar bloqueos
         self._live_timer = None
-        # Watchdog para diagnosticar freezes: registra stack del hilo principal cada pocos segundos
+        # Watchdog para diagnosticar freezes. Antes volcaba la pila del hilo principal
+        # cada 5 s (miles de volcados, casi todos "esperando eventos", y uno por cada
+        # StockView creada). Ahora hay uno solo y avisa únicamente cuando la MISMA pila
+        # se repite 3 veces seguidas (~15 s sin avanzar), una vez por cada traba.
         try:
-            import sys
-            import threading
-            import time
-            import traceback
+            global _WATCHDOG_ACTIVO
+            if not _WATCHDOG_ACTIVO:
+                _WATCHDOG_ACTIVO = True
+                import sys
+                import threading
+                import time
+                import traceback
 
-            def _watchdog_loop():
-                while True:
-                    time.sleep(5)
-                    try:
-                        frames = sys._current_frames()
-                        main_id = threading.main_thread().ident
-                        frame = frames.get(main_id)
-                        if frame is not None:
-                            stack = "".join(traceback.format_stack(frame))
-                            logger.info(f"MAIN_THREAD_STACK:\n{stack}")
-                    except Exception:
+                def _watchdog_loop():
+                    ultima, repeticiones, avisada = None, 0, False
+                    while True:
+                        time.sleep(5)
                         try:
-                            logger.exception("Watchdog error")
+                            frame = sys._current_frames().get(
+                                threading.main_thread().ident
+                            )
+                            if frame is None:
+                                continue
+                            pila = traceback.format_stack(frame)
+                            firma = "".join(pila[-3:])
+                            if firma == ultima:
+                                repeticiones += 1
+                            else:
+                                ultima, repeticiones, avisada = firma, 1, False
+                            # Esperando eventos (app.exec) = ventana libre, no es una traba.
+                            en_reposo = "app.py" in pila[-1] and "exec" in pila[-1]
+                            if repeticiones >= 3 and not avisada and not en_reposo:
+                                avisada = True
+                                logger.warning(
+                                    "MAIN_THREAD_STACK: el hilo principal lleva ~%d s "
+                                    "en la misma pila:\n%s",
+                                    repeticiones * 5,
+                                    "".join(pila),
+                                )
                         except Exception:
-                            pass
+                            try:
+                                logger.exception("Watchdog error")
+                            except Exception:
+                                pass
 
-            wd = threading.Thread(
-                target=_watchdog_loop, daemon=True, name="ui_watchdog"
-            )
-            wd.start()
-            self._watchdog_thread = wd
+                wd = threading.Thread(
+                    target=_watchdog_loop, daemon=True, name="ui_watchdog"
+                )
+                wd.start()
+                self._watchdog_thread = wd
         except Exception:
             pass
 
@@ -2751,6 +2783,31 @@ class StockView(QMainWindow):
             self.combo_btn.setEnabled(False)
         local_row.addWidget(self.combo_btn)
 
+        self.encargos_btn = QPushButton("Encargos")
+        self.encargos_btn.setToolTip(
+            "Productos vendidos sin stock, pendientes de mercadería"
+        )
+        self.encargos_btn.setStyleSheet(
+            """
+            QPushButton {
+                background: #b45309;
+                color: #fffbeb;
+                border: 1px solid #78350f;
+                border-radius: 8px;
+                padding: 4px 8px;
+                font-weight: 800;
+                font-size: 11px;
+            }
+            QPushButton:hover { background: #92400e; }
+        """
+        )
+        self.encargos_btn.clicked.connect(self._open_encargos_dialog)
+        try:
+            self.encargos_btn.setMinimumSize(scale(90), scale(26))
+        except Exception:
+            self.encargos_btn.setMinimumSize(90, 26)
+        local_row.addWidget(self.encargos_btn)
+
         layout.addWidget(local_widget)
 
         self.main_layout.addWidget(filters_frame)
@@ -2951,6 +3008,17 @@ class StockView(QMainWindow):
         self.loading_bar.setVisible(False)
         self.main_layout.addWidget(self.loading_bar)
 
+        # Aviso de encargos que ya ingresaron (solo se ve si hay alguno)
+        self.encargos_banner = ClickableLabel()
+        self.encargos_banner.setVisible(False)
+        self.encargos_banner.setCursor(Qt.PointingHandCursor)
+        self.encargos_banner.setStyleSheet(
+            "QLabel{background:#78350f;color:#fef3c7;border:1px solid #f59e0b;"
+            "border-radius:8px;padding:6px 12px;font-weight:700;}"
+        )
+        self.encargos_banner.clicked.connect(self._open_encargos_dialog)
+        self.main_layout.addWidget(self.encargos_banner)
+
         self.table = QTableWidget()
         self.table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         # Configurar tabla: esquema de columnas según rol (se ajusta en _apply_local_table_schema)
@@ -3021,6 +3089,9 @@ class StockView(QMainWindow):
         self._fit_main_table_columns()
         # Elipsis en nombres largos
         try:
+            # El delegado de fondo hace visible el resaltado de los encargos (el QSS
+            # de la tabla ignora item.setBackground).
+            self.table.setItemDelegate(FondoDelegate(self.table))
             self.table.setItemDelegateForColumn(0, ElideDelegate(self.table))
         except Exception:
             pass
@@ -3636,8 +3707,79 @@ class StockView(QMainWindow):
                 int(precio),
             )
             self._duplicate_keys.setdefault(key, []).append(i)
+
+            ing = int(p.get("encargo_ingresado") or 0)
+            pen = int(p.get("encargo_pendiente") or 0)
+            if ing or pen:
+                self._marcar_fila_encargo(i, p, ing, pen)
         except Exception:
             pass
+
+    def _marcar_fila_encargo(self, row, p, ingresado, pendiente):
+        """Resalta la fila de un producto que tiene encargos abiertos.
+
+        Naranja si ya ingresó (se necesitaba y estaba pedido); azul tenue si todavía
+        falta la mercadería. Solo cambia fondo y tooltip: el texto de las celdas no se
+        toca porque otras partes de la vista lo leen.
+        """
+        clientes = ", ".join(p.get("encargo_clientes") or []) or "-"
+        if ingresado:
+            fondo = QColor(245, 158, 11, 90)
+            tip = (
+                f"📦 INGRESÓ mercadería encargada: {ingresado} un. reservada(s) "
+                f"para {clientes}"
+            )
+        else:
+            fondo = QColor(59, 130, 246, 50)
+            tip = f"⏳ Encargado, falta mercadería: {pendiente} un. pedida(s) por {clientes}"
+        for c in range(min(self.table.columnCount(), 9)):
+            item = self.table.item(row, c)
+            if item is None:
+                continue
+            item.setBackground(fondo)
+            item.setData(
+                ROL_FONDO, fondo
+            )  # lo que realmente se ve (ver utils/fondo_filas)
+            base = item.toolTip() if c == 0 else ""
+            item.setToolTip(f"{base}\n{tip}" if base else tip)
+            if c == 0 and ingresado:
+                f = item.font()
+                f.setBold(True)
+                item.setFont(f)
+
+    def _update_encargos_banner(self, products):
+        """Muestra cuántos productos con encargo ya ingresaron (clic = ver encargos)."""
+        try:
+            banner = getattr(self, "encargos_banner", None)
+            if banner is None:
+                return
+            ingresaron = [p for p in products if int(p.get("encargo_ingresado") or 0)]
+            if not ingresaron:
+                banner.setVisible(False)
+                return
+            unidades = sum(int(p.get("encargo_ingresado") or 0) for p in ingresaron)
+            banner.setText(
+                f"📦 Ingresó mercadería encargada: {len(ingresaron)} producto(s), "
+                f"{unidades} un. reservadas para clientes — aparecen primero y resaltados. "
+                "Clic para ver los encargos."
+            )
+            banner.setVisible(True)
+        except Exception:
+            pass
+
+    def _open_encargos_dialog(self):
+        """Abre la lista de encargos del local (todos los locales si es admin consolidado)."""
+        try:
+            from views.encargos_dialog import EncargosDialog
+
+            local = None if self._is_consolidated_view() else self.view_local
+            dlg = EncargosDialog(local, self.username, self)
+            dlg.exec()
+            # Puede haberse entregado algo (cambia el stock): recargar.
+            self._schedule_reload()
+        except Exception as e:
+            logger.error(f"Error abriendo encargos: {e}")
+            QMessageBox.warning(self, "Encargos", f"No se pudo abrir encargos: {e}")
 
     def _fit_main_table_columns(self):
         """Ajusta columnas principales para evitar solapamientos."""
@@ -10042,7 +10184,7 @@ class StockView(QMainWindow):
                 pass
             # Aviso de conexión (solo si no hay datos)
             try:
-                if not products and not offline_store.is_online():
+                if not products and not offline_store.is_online(timeout=0.5):
                     now_ts = time.time()
                     last_ts = getattr(self, "_last_offline_warn_ts", 0) or 0
                     if now_ts - last_ts > 30:
@@ -10073,6 +10215,7 @@ class StockView(QMainWindow):
 
             self._all_products_full = list(products)
             self._page = 0
+            self._update_encargos_banner(products)
             self._render_page()
 
             self._editing_enabled = True
@@ -10145,7 +10288,9 @@ class StockView(QMainWindow):
             return  # datos frescos: _schedule_reload invalida si hay ediciones
 
         try:
-            self._stop_thread_safe(getattr(self, "loading_thread", None), 800)
+            # Sin esperar: cada carga lleva su load_id y la vieja se descarta sola; esperar
+            # hasta 0,8 s acá congelaba la pantalla al entrar a Stock.
+            self._stop_thread_safe(getattr(self, "loading_thread", None), 0)
         except Exception:
             pass
         try:

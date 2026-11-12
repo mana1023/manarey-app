@@ -1,7 +1,8 @@
 # views/problemas_view.py
+import logging
 from datetime import datetime
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QColor, QFont
 
 try:
@@ -75,7 +76,47 @@ from PySide6.QtWidgets import (
 from models import problemas_model as pm
 from models.firestore_db import get_all_locals
 
+logger = logging.getLogger(__name__)
+
 PRIMARY = "#C9A040"
+
+
+class _CargaMensajes(QThread):
+    """Trae los mensajes (y marca como leídos) fuera del hilo de la ventana: eran 6
+    consultas seguidas al abrir la pantalla."""
+
+    listo = Signal(int, object)
+
+    def __init__(self, role, local, username, local_filter, carga_id, parent=None):
+        super().__init__(parent)
+        self._role = role
+        self._local = local
+        self._username = username
+        self._local_filter = local_filter
+        self._carga_id = carga_id
+
+    def run(self):
+        try:
+            last_seen = None
+            if self._role != "admin":
+                try:
+                    last_seen = pm.get_local_last_seen(self._local)
+                except Exception:
+                    last_seen = None
+            mensajes = pm.list_mensajes(self._local_filter)
+            # Como antes: se marcan como leídos recién después de traerlos.
+            try:
+                if self._role == "admin":
+                    pm.mark_admin_seen(self._username)
+                else:
+                    pm.mark_local_seen(self._local)
+            except Exception:
+                pass
+            datos = {"last_seen": last_seen, "mensajes": mensajes}
+        except Exception:
+            logger.exception("Error cargando mensajes")
+            datos = None
+        self.listo.emit(self._carga_id, datos)
 
 
 class ProblemasWindow(QMainWindow):
@@ -85,6 +126,8 @@ class ProblemasWindow(QMainWindow):
         self.role = role or "local"
         self.local = (local or "").strip()
         self.back_command = back_command
+        self._carga_id = 0
+        self._hilos: list = []
         self._setup_ui()
         self.load_data()
 
@@ -305,15 +348,33 @@ class ProblemasWindow(QMainWindow):
                 btn.clicked.connect(cmd)
             btn.setVisible(bool(cmd))
 
-    def load_data(self):
-        local_filter = self._get_filter_local()
-        last_seen = None
-        if self.role != "admin":
-            try:
-                last_seen = pm.get_local_last_seen(self.local)
-            except Exception:
-                last_seen = None
-        mensajes = pm.list_mensajes(local_filter)
+    def load_data(self, *_):
+        """Pide los mensajes en un hilo y los pinta al llegar."""
+        self._carga_id += 1
+        hilo = _CargaMensajes(
+            self.role,
+            self.local,
+            self.username,
+            self._get_filter_local(),
+            self._carga_id,
+            self,
+        )
+        hilo.listo.connect(self._on_mensajes)
+        hilo.finished.connect(lambda h=hilo: self._olvidar_hilo(h))
+        self._hilos.append(hilo)
+        hilo.start()
+
+    def _olvidar_hilo(self, hilo):
+        try:
+            self._hilos.remove(hilo)
+        except ValueError:
+            pass
+
+    def _on_mensajes(self, carga_id, datos):
+        if carga_id != self._carga_id or datos is None:
+            return  # carga vieja (ya se pidió otra) o error ya registrado
+        last_seen = datos["last_seen"]
+        mensajes = datos["mensajes"]
         self.table.setRowCount(len(mensajes))
         for i, msg in enumerate(mensajes):
             fecha = QTableWidgetItem(str(msg.get("created_at") or ""))
@@ -363,16 +424,6 @@ class ProblemasWindow(QMainWindow):
         self.table.resizeRowsToContents()
         if mensajes:
             self.table.scrollToBottom()
-        if self.role == "admin":
-            try:
-                pm.mark_admin_seen(self.username)
-            except Exception:
-                pass
-        else:
-            try:
-                pm.mark_local_seen(self.local)
-            except Exception:
-                pass
 
     def _send_message(self):
         mensaje = self.message_input.toPlainText().strip()

@@ -1,4 +1,4 @@
-﻿"""GestiÃ³n de proveedores y compras."""
+"""GestiÃ³n de proveedores y compras."""
 import logging
 from typing import Any, Dict, List, Optional
 
