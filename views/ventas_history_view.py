@@ -8,6 +8,8 @@ from pathlib import Path
 from PySide6.QtCore import QAbstractTableModel, QDate, Qt, QThread, Signal
 from PySide6.QtGui import QAction, QBrush, QColor, QFont, QIcon, QKeySequence, QPalette
 
+from utils import iconos
+
 try:
     import app_theme as _theme
 
@@ -480,11 +482,11 @@ class VentaCard(QWidget):
         # Información del cliente
         cliente_layout = QHBoxLayout()
 
-        cliente_info = QLabel(f"👤 {venta_data['cliente_nombre']}")
+        cliente_info = iconos.Etiqueta(f"{venta_data['cliente_nombre']}", "usuario")
         cliente_info.setFont(QFont("Segoe UI", 12, QFont.Bold))
         cliente_layout.addWidget(cliente_info)
 
-        telefono_info = QLabel(f"📞 {venta_data['cliente_telefono']}")
+        telefono_info = iconos.Etiqueta(f"{venta_data['cliente_telefono']}", "telefono")
         telefono_info.setStyleSheet("color: #a0aec0;")
         cliente_layout.addWidget(telefono_info)
 
@@ -493,7 +495,7 @@ class VentaCard(QWidget):
 
         # Productos vendidos (resumen)
         productos_text = venta_data.get("productos_lista", "Sin productos")
-        productos_label = QLabel(f"📦 {productos_text}")
+        productos_label = iconos.Etiqueta(f"{productos_text}", "paquete")
         productos_label.setWordWrap(True)
         productos_label.setStyleSheet("color: #d7d7de; font-size: 13px;")
         root.addWidget(productos_label)
@@ -502,7 +504,7 @@ class VentaCard(QWidget):
         totales_layout = QHBoxLayout()
 
         # Forma de pago
-        pago_info = QLabel(f"💳 {venta_data['forma_pago']}")
+        pago_info = iconos.Etiqueta(f"{venta_data['forma_pago']}", "tarjeta")
         pago_info.setStyleSheet("color: #a0aec0;")
         totales_layout.addWidget(pago_info)
 
@@ -520,7 +522,7 @@ class VentaCard(QWidget):
         actions_layout = QHBoxLayout()
 
         # Botón ver boleta
-        ver_boleta_btn = QPushButton("📄 Ver Boleta")
+        ver_boleta_btn = iconos.Boton("Ver Boleta", "documento")
         ver_boleta_btn.setCursor(Qt.PointingHandCursor)
         ver_boleta_btn.setStyleSheet(
             f"""
@@ -767,7 +769,7 @@ class VentasTableModel(QAbstractTableModel):
 
         if role == Qt.DisplayRole:
             if col == 0:
-                return "?" if r.get("remito_ok") else ""
+                return ""  # el tilde de remito impreso va como ícono (DecorationRole)
             if col == 1:
                 return r.get("fecha", "")
             if col == 2:
@@ -784,6 +786,9 @@ class VentasTableModel(QAbstractTableModel):
                 return r.get("envio", "")
             if col == 8:
                 return r.get("resto", "")
+
+        if role == Qt.DecorationRole and col == 0 and r.get("remito_ok"):
+            return iconos.icono("check", "#10b981", 16)
 
         if role == Qt.ToolTipRole and col == 4:
             return r.get("productos_full", "")
@@ -870,7 +875,7 @@ class VentasWindow(QMainWindow):
         # Header con botón de volver
         header = QHBoxLayout()
         if self.back_command:
-            back_btn = QPushButton("← Volver")
+            back_btn = iconos.Boton("Volver", "volver")
             back_btn.setCursor(Qt.PointingHandCursor)
             back_btn.setMinimumHeight(40)
             back_btn.setStyleSheet(
@@ -1172,7 +1177,7 @@ class VentasWindow(QMainWindow):
         self.cash_local_label.setStyleSheet("font-weight: 800; color: #22c55e;")
         right_cash.addWidget(self.cash_local_label)
 
-        self.cash_withdraw_btn = QPushButton("💰 Retirar dinero")
+        self.cash_withdraw_btn = iconos.Boton("Retirar dinero", "dinero")
         self.cash_withdraw_btn.setCursor(Qt.PointingHandCursor)
         self.cash_withdraw_btn.setStyleSheet(
             f"QPushButton {{background:#1a2a1a;color:#4ade80;"
@@ -1264,7 +1269,7 @@ class VentasWindow(QMainWindow):
         detalles_header.addWidget(detalles_title)
         detalles_header.addStretch()
 
-        close_detalles_btn = QPushButton("✕")
+        close_detalles_btn = iconos.Boton("", "cerrar")
         close_detalles_btn.setFixedSize(28, 28)
         close_detalles_btn.setStyleSheet(
             "QPushButton{background:#3a1a1a;color:#C56A6A;border:1px solid #C56A6A44;"
@@ -2515,7 +2520,7 @@ class VentasWindow(QMainWindow):
             root.setSpacing(14)
 
             # título
-            title_lbl = QLabel("💰  Cierre de turno")
+            title_lbl = iconos.Etiqueta("Cierre de turno", "dinero")
             title_lbl.setFont(_QF("Segoe UI", 18, _QF.Bold))
             title_lbl.setStyleSheet(f"color:{GOLD};")
             sub_lbl = QLabel(f"{local_arg}  ·  {_date.today().strftime('%d/%m/%Y')}")
@@ -2543,8 +2548,8 @@ class VentasWindow(QMainWindow):
             efect_col.addWidget(efect_num)
             efect_lay.addLayout(efect_col)
             efect_lay.addStretch()
-            nota_auto = QLabel(
-                "🔒 Este valor lo calcula el sistema.\nNo puede modificarse."
+            nota_auto = iconos.Etiqueta(
+                "Este valor lo calcula el sistema.\nNo puede modificarse.", "candado"
             )
             nota_auto.setStyleSheet(f"color:{MUTED};font-size:10px;font-style:italic;")
             nota_auto.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -2609,7 +2614,7 @@ class VentasWindow(QMainWindow):
                     gastos_table.insertRow(r)
                     gastos_table.setItem(r, 0, _TWI(g["concepto"]))
                     gastos_table.setItem(r, 1, _TWI(_ars(g["monto"])))
-                    btn_del = QPushButton("✕")
+                    btn_del = iconos.Boton("", "cerrar")
                     btn_del.setFixedSize(26, 22)
                     btn_del.setStyleSheet(
                         f"QPushButton{{background:#3a1010;color:{RED};"
@@ -2723,7 +2728,7 @@ class VentasWindow(QMainWindow):
                 dif_lbl.setText(_ars_dif(dif))
                 dif_lbl.setStyleSheet(f"color:{color};font-size:20px;font-weight:800;")
                 if abs(dif) < 1:
-                    resultado_lbl.setText("✔  La caja cuadra perfectamente")
+                    resultado_lbl.setText("La caja cuadra perfectamente")
                     resultado_lbl.setStyleSheet(
                         f"color:{GREEN};font-size:12px;font-weight:700;"
                     )
@@ -2791,7 +2796,7 @@ class VentasWindow(QMainWindow):
             pass_frame_lay = QHBoxLayout(pass_frame)
             pass_frame_lay.setContentsMargins(14, 10, 14, 10)
             pass_frame_lay.setSpacing(10)
-            lock_lbl = QLabel("🔐")
+            lock_lbl = iconos.Etiqueta("", "candado")
             lock_lbl.setFont(_QF("Segoe UI", 16))
             pass_frame_lay.addWidget(lock_lbl)
             pass_col = QVBoxLayout()
@@ -2835,7 +2840,7 @@ class VentasWindow(QMainWindow):
             )
             btn_cancel.clicked.connect(dlg.reject)
 
-            btn_ok = QPushButton("✔  Cerrar turno")
+            btn_ok = iconos.Boton("Cerrar turno", "check")
             btn_ok.setFixedHeight(42)
             btn_ok.setCursor(Qt.PointingHandCursor)
             btn_ok.setFont(_QF("Segoe UI", 12, _QF.Bold))
@@ -2941,7 +2946,7 @@ class VentasWindow(QMainWindow):
 
             # ── resumen final ─────────────────────────────────────────────
             if abs(dif_final) < 1:
-                dif_txt = "✔  Cuadre exacto"
+                dif_txt = "Cuadre exacto"
             elif dif_final > 0:
                 dif_txt = f"▲  Sobrante: {_ars(dif_final)}"
             else:
@@ -3290,7 +3295,7 @@ class VentasWindow(QMainWindow):
 
             contacto_parts = []
             if tel:
-                contacto_parts.append(f"📞 {tel}")
+                contacto_parts.append(f"{tel}")
             if calle:
                 dir_str = calle
                 if numero:
@@ -3299,7 +3304,7 @@ class VentasWindow(QMainWindow):
                     dir_str += f", {localidad}"
                 if entre:
                     dir_str += f"  (entre {entre})"
-                contacto_parts.append(f"📍 {dir_str}")
+                contacto_parts.append(f"{dir_str}")
             if contacto_parts:
                 contacto_lbl = QLabel("     ".join(contacto_parts))
                 contacto_lbl.setWordWrap(True)
@@ -3314,9 +3319,9 @@ class VentasWindow(QMainWindow):
             num_venta = str(venta.get("numero_venta") or "").strip()
             meta_parts = []
             if fecha_str:
-                meta_parts.append(f"🗓 {fecha_str}")
+                meta_parts.append(f"{fecha_str}")
             if local_str:
-                meta_parts.append(f"🏪 {local_str}")
+                meta_parts.append(f"{local_str}")
             if num_venta:
                 meta_parts.append(f"Nº {num_venta}")
             if meta_parts:

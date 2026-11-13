@@ -6,6 +6,8 @@ import subprocess
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont
 
+from utils import iconos
+
 try:
     import app_theme as _theme
 
@@ -350,7 +352,7 @@ class HistorialVentasView(QMainWindow):
         header = QHBoxLayout()
 
         if self.back_command:
-            back_btn = QPushButton("← Volver")
+            back_btn = iconos.Boton("Volver", "volver")
             back_btn.setCursor(Qt.PointingHandCursor)
             try:
                 import app_theme as _at_bk2

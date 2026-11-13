@@ -451,6 +451,28 @@ def main():
             ).start()
         except Exception as e:
             print(f"[WARN] No se pudo iniciar mantenimiento diario: {e}")
+        # Dejar listo lo que Stock necesita, en segundo plano mientras se abre el menú:
+        # conexiones abiertas de antemano y el esquema de combos/productos (antes se
+        # hacía recién al entrar a Stock y sumaba ~1 s de espera).
+        try:
+            import threading as _th
+
+            def _precalentar():
+                try:
+                    db.precalentar_pool(4)
+                except Exception:
+                    pass
+                try:
+                    from models import stock_model as _sm
+
+                    _sm.ensure_combo_schema()
+                    _sm.ensure_products_in_all_locals_once()
+                except Exception:
+                    pass
+
+            _th.Thread(target=_precalentar, daemon=True, name="db-precalentar").start()
+        except Exception as e:
+            print(f"[WARN] No se pudo precalentar la base: {e}")
     except Exception as e:
         print(f"[ERROR] Al inicializar base de datos: {e}")
 

@@ -5,6 +5,7 @@ hiddenimports = []
 hiddenimports += collect_submodules('models')
 hiddenimports += collect_submodules('views')
 hiddenimports += collect_submodules('utils')
+hiddenimports += ['PySide6.QtSvg']  # iconos vectoriales (utils/iconos.py)
 
 
 a = Analysis(

@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QKeySequence, QPalette, QShortcut
 
 from config import get_locales
+from utils import iconos
 
 try:
     import app_theme as _theme
@@ -128,15 +129,15 @@ def _icon_and_colors(accion: str, delta: int):
     """
     a = (accion or "").lower()
     if a in ("ingreso",) or (a == "ajuste" and (delta or 0) > 0):
-        return "➕", POS_BG, "#bde5bd"
+        return "mas", POS_BG, "#bde5bd"
     if a in ("baja",) or (a == "ajuste" and (delta or 0) < 0):
-        return "➖", NEG_BG, "#f2c7c7"
+        return "menos", NEG_BG, "#f2c7c7"
     if a in ("transferencia", "transfer_out", "transfer_in"):
-        return "📦", "#213a56", "#b9d8ff"
+        return "paquete", "#213a56", "#b9d8ff"
     if a == "cambio_estado":
-        return "🔄", "#453a21", "#ffe3a1"
+        return "actualizar", "#453a21", "#ffe3a1"
     # ajuste neutro / cambios de campo
-    return "🛠", NEU_BG, "#d6d6db"
+    return "herramienta", NEU_BG, "#d6d6db"
 
 
 def _map_action(accion: str, delta):
@@ -330,13 +331,14 @@ class MovementCard(QWidget):
 
         motive_text = self._clean_reason(motivo, detalle, accion, delta, field)
         if motive_text:
-            mot_lbl = QLabel(f"\U0001F4DD Motivo: {motive_text}")
+            mot_lbl = iconos.Etiqueta(f"\U0001F4DD Motivo: {motive_text}", "documento")
             mot_lbl.setStyleSheet("color:#d6d6de;")
             mot_lbl.setWordWrap(True)
             root.addWidget(mot_lbl)
 
-        info = QLabel(
-            f"\U0001F464 {self._fmt_value(usuario, '-')}  \u00b7  \U0001F3EC {self._fmt_value(local, '-')}  \u00b7  \U0001F552 {self._fmt_date(fecha)}"
+        info = iconos.Etiqueta(
+            f"\U0001F464 {self._fmt_value(usuario, '-')}  \u00b7  \U0001F3EC {self._fmt_value(local, '-')}  \u00b7  \U0001F552 {self._fmt_date(fecha)}",
+            "usuario",
         )
         info.setStyleSheet("color:#9a9aa3; font-size:12px;")
         root.addWidget(info)
@@ -1085,7 +1087,7 @@ class HistoryWindow(QMainWindow):
         # Topbar
         top = QHBoxLayout()
         if self.back_command:
-            btn_back = QPushButton("← Volver")
+            btn_back = iconos.Boton("Volver", "volver")
             btn_back.setCursor(Qt.PointingHandCursor)
             btn_back.setStyleSheet(
                 f"QPushButton{{background:#34343a;color:{_T('GOLD', '#C9A040')};border:1px solid #3e3e44;"
@@ -1165,7 +1167,7 @@ class HistoryWindow(QMainWindow):
         else:
             self.local_cb = None
 
-        btn = QPushButton("🔎 Buscar")
+        btn = iconos.Boton("Buscar", "buscar")
         btn.setStyleSheet(
             f"QPushButton{{background:{_T('GOLD', '#C9A040')};color:#171717;border:none;border-radius:12px;padding:9px 16px;font-weight:700;}}"
         )

@@ -48,6 +48,7 @@ from models.firestore_db import (
     list_ventas,
 )
 from styles import ThemeManager
+from utils import iconos
 
 # ... (rest of imports)
 
@@ -131,7 +132,7 @@ class AdminView(QMainWindow):
         toolbar = self.addToolBar("Herramientas")
 
         # Botón volver al menú/admin
-        back_btn = QPushButton("← Volver")
+        back_btn = iconos.Boton("Volver", "volver")
         back_btn.clicked.connect(self._go_back)
         toolbar.addWidget(back_btn)
 
@@ -228,7 +229,7 @@ class AdminView(QMainWindow):
 
         # Botones de acción
         btn_layout = QHBoxLayout()
-        self.reprint_btn = QPushButton("🖨️ Reimprimir Boleta")
+        self.reprint_btn = iconos.Boton("Reimprimir Boleta", "impresora")
         self.reprint_btn.clicked.connect(self.reprint_selected_sale)
         btn_layout.addWidget(self.reprint_btn)
         btn_layout.addStretch()

@@ -17,6 +17,8 @@ from PySide6.QtGui import (
     QPixmap,
 )
 
+from utils import iconos
+
 try:
     import app_theme as _theme
 
@@ -180,6 +182,7 @@ class MenuCard(QFrame):
         self.setMinimumSize(160, 170)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setCursor(Qt.PointingHandCursor)
+        self.setObjectName("menuCard")  # para que el estilo no alcance a los textos
 
         shadow = QGraphicsDropShadowEffect()
         shadow.setBlurRadius(20)
@@ -195,11 +198,12 @@ class MenuCard(QFrame):
         self._lay.setSpacing(14)
         self._lay.setAlignment(Qt.AlignCenter)
 
-        # Ícono — más grande
-        self._icon_lbl = QLabel(icon)
+        # Ícono vectorial dentro de un círculo dorado suave
+        self._icon_name = icon
+        self._icon_lbl = QLabel()
         self._icon_lbl.setAlignment(Qt.AlignCenter)
-        self._icon_lbl.setStyleSheet("background: transparent; font-size: 54px;")
-        self._lay.addWidget(self._icon_lbl)
+        self._lay.addWidget(self._icon_lbl, 0, Qt.AlignHCenter)
+        self._set_icon_size(92, 44)
 
         # Título
         self._title_lbl = QLabel(title)
@@ -211,6 +215,14 @@ class MenuCard(QFrame):
             f"color: {c_title}; background: transparent; line-height: 130%;"
         )
         self._lay.addWidget(self._title_lbl)
+
+    def _set_icon_size(self, circulo: int, icono: int):
+        self._icon_lbl.setFixedSize(circulo, circulo)
+        self._icon_lbl.setStyleSheet(
+            f"background: rgba(201,160,64,0.10); border-radius: {circulo // 2}px;"
+            "border: 1px solid rgba(201,160,64,0.30);"
+        )
+        self._icon_lbl.setPixmap(iconos.pixmap(self._icon_name, GOLD, icono))
 
     def _card_colors(self, hovered: bool):
         dark = _DARK()
@@ -227,8 +239,9 @@ class MenuCard(QFrame):
     def _set_style(self, hovered: bool):
         bg, border, bw = self._card_colors(hovered)
         self.setStyleSheet(
-            f"QFrame {{ background: {bg}; border-radius: 14px;"
+            f"QFrame#menuCard {{ background: {bg}; border-radius: 14px;"
             f"border: {bw} solid {border}; }}"
+            "QLabel { border: none; background: transparent; }"
         )
         shadow = self.graphicsEffect()
         if shadow:
@@ -256,19 +269,19 @@ class MenuCard(QFrame):
         """Ajusta tamaño según nivel: 0=normal, 1=medio, 2=compacto."""
         if level == 2:
             self.setMinimumSize(140, 110)
-            self._icon_lbl.setStyleSheet("background: transparent; font-size: 30px;")
+            self._set_icon_size(54, 26)
             self._title_lbl.setFont(QFont("Segoe UI", 10, QFont.Bold))
             self._lay.setContentsMargins(10, 10, 10, 10)
             self._lay.setSpacing(6)
         elif level == 1:
             self.setMinimumSize(150, 140)
-            self._icon_lbl.setStyleSheet("background: transparent; font-size: 40px;")
+            self._set_icon_size(76, 36)
             self._title_lbl.setFont(QFont("Segoe UI", 12, QFont.Bold))
             self._lay.setContentsMargins(12, 16, 12, 14)
             self._lay.setSpacing(10)
         else:
             self.setMinimumSize(160, 170)
-            self._icon_lbl.setStyleSheet("background: transparent; font-size: 54px;")
+            self._set_icon_size(92, 44)
             self._title_lbl.setFont(QFont("Segoe UI", 14, QFont.Bold))
             self._lay.setContentsMargins(16, 22, 16, 20)
             self._lay.setSpacing(14)
@@ -284,9 +297,9 @@ class MenuCard(QFrame):
 # ══════════════════════════════════════════════════════════════════════════════
 #  Botón de barra de navegación superior
 # ══════════════════════════════════════════════════════════════════════════════
-class NavButton(QPushButton):
+class NavButton(iconos.Boton):
     def __init__(self, icon: str, label: str, active: bool = False):
-        super().__init__(f"  {icon}  {label}")
+        super().__init__(f" {label}", icon, tam=18)
         self.setCursor(Qt.PointingHandCursor)
         self._active = active
         self._refresh()
@@ -407,15 +420,15 @@ class LocalWindow(QMainWindow):
         lay.setSpacing(0)
 
         # Tabs izquierda
-        self._nav_inicio = NavButton("🏠", "Inicio", active=True)
+        self._nav_inicio = NavButton("casa", "Inicio", active=True)
         self._nav_inicio.clicked.connect(self._on_nav_inicio)
         lay.addWidget(self._nav_inicio)
 
-        self._nav_config = NavButton("⚙️", "Configuración")
+        self._nav_config = NavButton("ajustes", "Configuración")
         self._nav_config.clicked.connect(self.open_settings)
         lay.addWidget(self._nav_config)
 
-        self._nav_logout = NavButton("🚪", "Cerrar sesión")
+        self._nav_logout = NavButton("salir", "Cerrar sesión")
         self._nav_logout.clicked.connect(self._go_login)
         # Estilo rojo para distinguirlo
         self._nav_logout.setStyleSheet(
@@ -430,7 +443,7 @@ class LocalWindow(QMainWindow):
         lay.addStretch()
 
         # Botón de actualización disponible (oculto hasta detectar update)
-        self._nav_update_btn = QPushButton("⬆  Actualizar")
+        self._nav_update_btn = iconos.Boton("Actualizar", "subir")
         self._nav_update_btn.setCursor(Qt.PointingHandCursor)
         self._nav_update_btn.setFixedHeight(34)
         self._nav_update_btn.hide()
@@ -454,7 +467,7 @@ class LocalWindow(QMainWindow):
         )
         lay.addWidget(self._user_lbl_nav)
 
-        btn_min = QPushButton("⎯")
+        btn_min = iconos.Boton("", "minimizar")
         btn_min.setFixedSize(36, 36)
         btn_min.setCursor(Qt.PointingHandCursor)
         btn_min.setToolTip("Minimizar")
@@ -479,7 +492,7 @@ class LocalWindow(QMainWindow):
         lay.addWidget(btn_min)
         self._btn_min = btn_min
 
-        btn_close = QPushButton("✕")
+        btn_close = iconos.Boton("", "cerrar")
         btn_close.setFixedSize(36, 36)
         btn_close.setCursor(Qt.PointingHandCursor)
         btn_close.setToolTip("Cerrar")
@@ -521,7 +534,7 @@ class LocalWindow(QMainWindow):
             pixmap = self._logo_pixmap_orig.scaledToWidth(240, Qt.SmoothTransformation)
             logo_lbl.setPixmap(pixmap)
         else:
-            logo_lbl.setText("♛  MANAREY")
+            logo_lbl.setText("MANAREY")
             logo_lbl.setFont(QFont("Segoe UI", 36, QFont.Black))
             logo_lbl.setStyleSheet(f"color: {GOLD}; background: transparent;")
 
@@ -555,7 +568,7 @@ class LocalWindow(QMainWindow):
             )
             footer_lbl.setPixmap(pixmap)
         else:
-            footer_lbl.setText("🛋️  🏮  🪑\n— Menú del Sistema —")
+            footer_lbl.setText("— Menú del Sistema —")
             footer_lbl.setFont(QFont("Georgia", 13))
             footer_lbl.setStyleSheet(f"color: {GOLD}; background: transparent;")
 
@@ -629,12 +642,12 @@ class LocalWindow(QMainWindow):
     def _create_cards(self):
         """Crea las 6 tarjetas en el orden de la imagen."""
         cards_def = [
-            ("🧾", "Emisión de Boleta", GOLD, self.open_boleta),
-            ("📦", "Gestión de Stock", GOLD, self.open_stock),
-            ("🚚", "Envíos", GOLD, self.open_envios),
-            ("💬", "Informar Problemas", GOLD, self.open_problemas),
-            ("📈", "Historial de Ventas", GOLD, self.open_ventas_history),
-            ("📋", "Historial de Movimientos", GOLD, self.open_history),
+            ("recibo", "Emisión de Boleta", GOLD, self.open_boleta),
+            ("paquete", "Gestión de Stock", GOLD, self.open_stock),
+            ("camion", "Envíos", GOLD, self.open_envios),
+            ("chat", "Informar Problemas", GOLD, self.open_problemas),
+            ("grafico", "Historial de Ventas", GOLD, self.open_ventas_history),
+            ("lista", "Historial de Movimientos", GOLD, self.open_history),
         ]
 
         self.menu_cards = []
@@ -1224,7 +1237,7 @@ class LocalWindow(QMainWindow):
                 msg = QMessageBox(self)
                 msg.setWindowTitle("Nuevo mensaje")
                 msg.setText(
-                    "📬  Tenés un mensaje del administrador.\n\n"
+                    "Tenés un mensaje del administrador.\n\n"
                     "Abrí 'Informar Problemas' para verlo."
                 )
                 msg.setIcon(QMessageBox.Information)
@@ -1401,7 +1414,7 @@ class LocalWindow(QMainWindow):
         """Slot en el hilo principal: muestra el botón de actualización."""
         try:
             if hasattr(self, "_nav_update_btn"):
-                self._nav_update_btn.setText(f"⬆  Actualizar a v{version}")
+                self._nav_update_btn.setText(f"Actualizar a v{version}")
                 self._nav_update_btn.show()
         except Exception:
             pass

@@ -7,6 +7,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from utils import iconos
+
 # Throttle para merge_duplicate_products: corre máximo 1 vez cada 5 min por local
 _merge_last_run: dict = {}
 _MERGE_INTERVAL = 300  # segundos
@@ -432,6 +434,16 @@ class ClickableLabel(QLabel):
 class ComboSyncThread(QThread):
     done = Signal(str, bool)
 
+    @staticmethod
+    def _contar_productos():
+        try:
+            with sm._get_conn_cm() as conn:
+                cur = conn.cursor()
+                cur.execute("SELECT COUNT(*) FROM productos")
+                return int(cur.fetchone()[0])
+        except Exception:
+            return None
+
     def __init__(self, local: str, parent=None):
         super().__init__(parent)
         self.local = local
@@ -440,9 +452,14 @@ class ComboSyncThread(QThread):
         try:
             if self.isInterruptionRequested():
                 return
+            antes = self._contar_productos()
             sm.sync_all_products_across_locals()
             sm.sync_combos_for_local(self.local)
-            self.done.emit(self.local, True)
+            despues = self._contar_productos()
+            # Solo se vuelve a cargar la pantalla si la sincronización creó productos
+            # o combos (antes recargaba todo el stock cada vez que se abría).
+            cambio = antes is None or despues is None or antes != despues
+            self.done.emit(self.local, bool(cambio))
         except Exception as e:
             logger.error(f"Error sync combos para {self.local}: {e}")
             self.done.emit(self.local, False)
@@ -993,7 +1010,7 @@ class PriceEditDialog(ModernDialog):
                 self.preview_label.setText("Sin cambios")
                 self.ok_btn.setEnabled(True)
         except:
-            self.preview_label.setText("❌ Formato inválido")
+            self.preview_label.setText("Formato inválido")
             self.ok_btn.setEnabled(False)
 
     def format_price(self, price):
@@ -1345,7 +1362,7 @@ class StockDecreaseDialog(ModernDialog):
         layout.setSpacing(20)
 
         # Header con información del producto
-        header = QLabel(f"📦 {self.product_name}")
+        header = iconos.Etiqueta(f"{self.product_name}", "paquete")
         header.setStyleSheet(
             f"""
             color: {Colors.PRIMARY};
@@ -1439,7 +1456,7 @@ class StockDecreaseDialog(ModernDialog):
 
         # Botones de acción
         buttons = QHBoxLayout()
-        confirm_btn = QPushButton("✓ Confirmar Baja")
+        confirm_btn = iconos.Boton("Confirmar Baja", "check")
         confirm_btn.setStyleSheet(
             f"""
             QPushButton {{
@@ -1642,8 +1659,9 @@ class BulkPriceDialog(ModernDialog):
         layout.setSpacing(20)
 
         # Información
-        info_label = QLabel(
-            f"🔄 Aplicar cambio de precio a {self.product_count} productos seleccionados"
+        info_label = iconos.Etiqueta(
+            f"Aplicar cambio de precio a {self.product_count} productos seleccionados",
+            "actualizar",
         )
         info_label.setStyleSheet(
             f"""
@@ -1708,7 +1726,7 @@ class TransferDialog(ModernDialog):
         layout.setSpacing(20)
 
         # Header con información del producto
-        header = QLabel(f"📦 {self.nombre}")
+        header = iconos.Etiqueta(f"{self.nombre}", "paquete")
         header.setStyleSheet(
             f"""
             color: {Colors.PRIMARY};
@@ -1812,7 +1830,7 @@ class TransferDialog(ModernDialog):
         # Botones de acción
         buttons = QHBoxLayout()
 
-        transfer_btn = QPushButton("🚚 Transferir")
+        transfer_btn = iconos.Boton("Transferir", "camion")
         ThemeManager.apply_primary_button(transfer_btn)
         transfer_btn.clicked.connect(self.accept)
 
@@ -2088,7 +2106,7 @@ class StockView(QMainWindow):
         header_layout.setSpacing(14)
 
         if self.back_command:
-            back_btn = QPushButton("← Volver")
+            back_btn = iconos.Boton("Volver", "volver")
             back_btn.setCursor(Qt.PointingHandCursor)
             try:
                 import app_theme as _at_bk
@@ -2371,63 +2389,83 @@ class StockView(QMainWindow):
             _fpx = 12
             _frame_bg = "qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 rgba(255,255,255,0.12),stop:1 rgba(255,255,255,0.08))"
             _frame_brd = "rgba(255,255,255,0.15)"
+        # Colores de los campos de filtro (oscuros con acento dorado; claros en modo claro)
+        if _dark_f:
+            _in_bg, _in_fg = "#1c1c27", "#ECECF1"
+            _in_brd, _in_hover, _in_focus = (
+                "rgba(255,255,255,0.12)",
+                "rgba(230,184,0,0.45)",
+                "#E6B800",
+            )
+            _in_dis_bg, _in_dis_fg = "#16161e", "#6c6c7a"
+            _pop_sel, _arrow = "rgba(230,184,0,0.22)", "#b8b8c6"
+        else:
+            _in_bg, _in_fg = "#FFFFFF", "#2B2108"
+            _in_brd, _in_hover, _in_focus = "#E3D5B5", "#C9A040", "#B8922E"
+            _in_dis_bg, _in_dis_fg = "#F2EBDA", "#9a8a68"
+            _pop_sel, _arrow = "rgba(184,146,46,0.22)", "#6b5a2e"
+        filters_frame.setObjectName("filtersFrame")
         filters_frame.setStyleSheet(
             f"""
-            QFrame {{
+            QFrame#filtersFrame {{
                 background: {_frame_bg};
                 border: 1px solid {_frame_brd};
                 border-radius: 20px;
                 padding: 22px;
             }}
             QLineEdit[filter="true"], QComboBox[filter="true"] {{
-                background: #F59E0B;
-                color: #1a1208;
-                border: 1px solid #92400E;
-                border-radius: 8px;
-                padding: 4px 10px;
+                background: {_in_bg};
+                color: {_in_fg};
+                border: 1px solid {_in_brd};
+                border-radius: 10px;
+                padding: 4px 12px;
                 font-size: {_fpx}px;
-                font-weight: 700;
+                font-weight: 600;
                 min-height: {compact_height}px;
-                selection-background-color: #FCD34D;
-                selection-color: #1a1208;
+                selection-background-color: {_pop_sel};
+                selection-color: {_in_fg};
             }}
-            QLineEdit[filter="true"]::placeholder {{
-                color: #7C5B0B;
+            QLineEdit[filter="true"]:hover, QComboBox[filter="true"]:hover {{
+                border-color: {_in_hover};
+            }}
+            QLineEdit[filter="true"]:focus, QComboBox[filter="true"]:focus {{
+                border: 1px solid {_in_focus};
             }}
             QLineEdit[filter="true"]:disabled, QComboBox[filter="true"]:disabled {{
-                background: #c8a030;
-                color: #6B5010;
-                border-color: #a07010;
+                background: {_in_dis_bg};
+                color: {_in_dis_fg};
+                border-color: {_in_brd};
             }}
             QComboBox[filter="true"]::drop-down {{
                 border: none;
-                width: 18px;
+                width: 22px;
             }}
             QComboBox[filter="true"]::down-arrow {{
                 image: none;
-                border-left: 5px solid transparent;
-                border-right: 5px solid transparent;
-                border-top: 6px solid #5a3a00;
+                border-left: 4px solid transparent;
+                border-right: 4px solid transparent;
+                border-top: 5px solid {_arrow};
                 width: 0;
                 height: 0;
             }}
             QComboBox[filter="true"] QAbstractItemView {{
-                background: #FCD34D;
-                color: #1a1208;
-                selection-background-color: #F59E0B;
-                selection-color: #1a1208;
-                border: 1px solid #92400E;
-                border-radius: 8px;
+                background: {_in_bg};
+                color: {_in_fg};
+                selection-background-color: {_pop_sel};
+                selection-color: {_in_fg};
+                border: 1px solid {_in_brd};
+                border-radius: 10px;
                 padding: 6px;
                 font-size: {_fpx}px;
+                outline: none;
             }}
             QComboBox[filter="true"] QAbstractItemView::item {{
-                padding: 6px 8px;
+                padding: 6px 10px;
                 border-radius: 6px;
             }}
             QComboBox[filter="true"] QAbstractItemView::item:selected {{
-                background: #F59E0B;
-                color: #1a1208;
+                background: {_pop_sel};
+                color: {_in_fg};
             }}
         """
         )
@@ -2448,19 +2486,17 @@ class StockView(QMainWindow):
         title.setStyleSheet(
             """
             QLabel {
-                color: #1a1208;
-                background: #F59E0B;
-                border: 1px solid #D97706;
-                border-radius: 10px;
-                padding: 4px 10px;
+                color: #E6B800;
+                background: transparent;
+                border: none;
+                padding: 4px 6px;
                 font-size: 15px;
-                font-weight: 900;
+                font-weight: 800;
                 letter-spacing: 0.6px;
             }
         """
         )
         title.setMinimumHeight(scale(30))
-        title.setMinimumWidth(scale(220))
         title_buttons_layout.addWidget(title)
 
         # Botones de tipo de medida (en la misma fila que el título)
@@ -2604,7 +2640,7 @@ class StockView(QMainWindow):
             saved_filter_mode = "metro"
         self._set_filter_measure_mode(saved_filter_mode)
 
-        clear_btn = QPushButton("X")
+        clear_btn = iconos.Boton("", "cerrar")
         clear_btn.setToolTip("Limpiar filtros")
         try:
             import app_theme as _at_clr
@@ -2693,20 +2729,21 @@ class StockView(QMainWindow):
             self.on_view_mode_changed
         )
         local_row.addWidget(self.stock_view_mode_combo)
-        excel_btn = QPushButton("Excel")
+        excel_btn = iconos.Boton("Excel", "excel")
         excel_btn.setToolTip("Exportar PDF por categorias")
         excel_btn.setStyleSheet(
-            """
-            QPushButton {
-                background: #F59E0B;
-                color: #1a1a22;
-                border: 1px solid #D97706;
-                border-radius: 8px;
-                padding: 4px 6px;
-                font-weight: 800;
-                font-size: 11px;
-            }
-            QPushButton:hover { background: #D97706; }
+            """QPushButton {
+    background: rgba(34,197,94,0.13);
+    color: #86EFAC;
+    border: 1px solid rgba(34,197,94,0.50);
+    border-radius: 10px;
+    padding: 4px 12px;
+    font-weight: 700;
+    font-size: 12px;
+}
+QPushButton:hover { background: rgba(34,197,94,0.26); }
+QPushButton:pressed { background: rgba(34,197,94,0.38); }
+QPushButton:disabled { background: rgba(34,197,94,0.05); color: #6c6c7a; border-color: rgba(34,197,94,0.15); }
         """
         )
         excel_btn.clicked.connect(self.export_stock_pdf_by_category)
@@ -2717,7 +2754,7 @@ class StockView(QMainWindow):
         self.excel_btn = excel_btn
         local_row.addWidget(self.excel_btn)
 
-        self.edit_btn = QPushButton("Editar")
+        self.edit_btn = iconos.Boton("Editar", "editar")
         self.edit_btn.setToolTip("Desbloquear edición de stock")
         try:
             import app_theme as _at_ed
@@ -2757,20 +2794,21 @@ class StockView(QMainWindow):
         self._hide_form_cb.setVisible(False)
         local_row.addWidget(self._hide_form_cb)
 
-        self.combo_btn = QPushButton("Crear combos")
+        self.combo_btn = iconos.Boton("Crear combos", "combo")
         self.combo_btn.setToolTip("Crear combos de productos")
         self.combo_btn.setStyleSheet(
-            """
-            QPushButton {
-                background: #0f766e;
-                color: #ecfeff;
-                border: 1px solid #134e4a;
-                border-radius: 8px;
-                padding: 4px 8px;
-                font-weight: 800;
-                font-size: 11px;
-            }
-            QPushButton:hover { background: #115e59; }
+            """QPushButton {
+    background: rgba(45,212,191,0.13);
+    color: #99F6E4;
+    border: 1px solid rgba(45,212,191,0.50);
+    border-radius: 10px;
+    padding: 4px 12px;
+    font-weight: 700;
+    font-size: 12px;
+}
+QPushButton:hover { background: rgba(45,212,191,0.26); }
+QPushButton:pressed { background: rgba(45,212,191,0.38); }
+QPushButton:disabled { background: rgba(45,212,191,0.05); color: #6c6c7a; border-color: rgba(45,212,191,0.15); }
         """
         )
         self.combo_btn.clicked.connect(self._open_combo_dialog)
@@ -2783,22 +2821,23 @@ class StockView(QMainWindow):
             self.combo_btn.setEnabled(False)
         local_row.addWidget(self.combo_btn)
 
-        self.encargos_btn = QPushButton("Encargos")
+        self.encargos_btn = iconos.Boton("Encargos", "encargo")
         self.encargos_btn.setToolTip(
             "Productos vendidos sin stock, pendientes de mercadería"
         )
         self.encargos_btn.setStyleSheet(
-            """
-            QPushButton {
-                background: #b45309;
-                color: #fffbeb;
-                border: 1px solid #78350f;
-                border-radius: 8px;
-                padding: 4px 8px;
-                font-weight: 800;
-                font-size: 11px;
-            }
-            QPushButton:hover { background: #92400e; }
+            """QPushButton {
+    background: rgba(245,158,11,0.13);
+    color: #FCD34D;
+    border: 1px solid rgba(245,158,11,0.50);
+    border-radius: 10px;
+    padding: 4px 12px;
+    font-weight: 700;
+    font-size: 12px;
+}
+QPushButton:hover { background: rgba(245,158,11,0.26); }
+QPushButton:pressed { background: rgba(245,158,11,0.38); }
+QPushButton:disabled { background: rgba(245,158,11,0.05); color: #6c6c7a; border-color: rgba(245,158,11,0.15); }
         """
         )
         self.encargos_btn.clicked.connect(self._open_encargos_dialog)
@@ -2816,10 +2855,22 @@ class StockView(QMainWindow):
 
     def _post_init_load(self):
         try:
-            if getattr(self, "role", "") != "admin":
-                self.refresh_filter_options()
+            # La carga inicial ya se lanzó en __init__ y trae también las opciones de
+            # filtros (_on_full_load_done). Repetirla acá hacía 3 veces la misma
+            # consulta completa al abrir Stock.
+            en_curso = any(
+                h is not None and h.isRunning()
+                for h in (
+                    getattr(self, "loading_thread", None),
+                    getattr(self, "_consolidated_thread", None),
+                )
+            )
             self._update_edit_button()
             self._apply_edit_lock_state()
+            if en_curso:
+                return
+            if getattr(self, "role", "") != "admin":
+                self.refresh_filter_options()
             self.load_data()
         except Exception as e:
             logger.error(f"Error en post_init_load: {e}")
@@ -3034,6 +3085,7 @@ class StockView(QMainWindow):
         # Permitir edición con doble click
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked)
         self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)  # sin rejilla: separadores finos por fila
         self.table.itemChanged.connect(self.on_item_changed)
 
         # Conectar señal de cambio de items
@@ -3129,7 +3181,7 @@ class StockView(QMainWindow):
         pag_layout.setSpacing(10)
         pag_layout.addStretch()
 
-        self._prev_page_btn = QPushButton("◀ Anterior")
+        self._prev_page_btn = iconos.Boton("Anterior", "volver")
         self._prev_page_btn.setFixedHeight(34)
         self._prev_page_btn.setCursor(Qt.PointingHandCursor)
         self._prev_page_btn.setStyleSheet(
@@ -3147,7 +3199,7 @@ class StockView(QMainWindow):
         self._page_label.setStyleSheet("color:#a0a0a8;font-size:13px;padding:0 12px;")
         pag_layout.addWidget(self._page_label)
 
-        self._next_page_btn = QPushButton("Siguiente ▶")
+        self._next_page_btn = iconos.Boton("Siguiente", "siguiente", derecha=True)
         self._next_page_btn.setFixedHeight(34)
         self._next_page_btn.setCursor(Qt.PointingHandCursor)
         self._next_page_btn.setStyleSheet(
@@ -3229,7 +3281,9 @@ class StockView(QMainWindow):
                 HEAD_T = _at.get_palette_value("TH_BG")
                 SEL_T = _at.get_palette_value("SEL_BG")
                 HOVER_T = "rgba(255,255,255,0.04)" if dark else "rgba(0,0,0,0.04)"
+                SEP_T = "rgba(255,255,255,0.06)" if dark else "rgba(0,0,0,0.09)"
             except Exception:
+                SEP_T = "rgba(255,255,255,0.06)"
                 BG_T = "#1a1a22"
                 BG_ALT = "#131f33"
                 TEXT_T = "#f1f5f9"
@@ -3261,8 +3315,10 @@ class StockView(QMainWindow):
                     border-bottom: 2px solid {GOLD_T};
                 }}
                 QTableWidget::item {{
-                    padding: {item_pad_v}px {item_pad_h}px;
-                    border-bottom: 1px solid {GRID_T};
+                    /* Poco padding vertical: el padding achica también el área de los
+                       botones de cada fila (+, -, Transferir) y los dejaba cortados. */
+                    padding: 2px {item_pad_h}px;
+                    border-bottom: 1px solid {SEP_T};
                 }}
                 QTableWidget::item:selected {{
                     background-color: {SEL_T};
@@ -3726,12 +3782,14 @@ class StockView(QMainWindow):
         if ingresado:
             fondo = QColor(245, 158, 11, 90)
             tip = (
-                f"📦 INGRESÓ mercadería encargada: {ingresado} un. reservada(s) "
+                f"INGRESÓ mercadería encargada: {ingresado} un. reservada(s) "
                 f"para {clientes}"
             )
         else:
             fondo = QColor(59, 130, 246, 50)
-            tip = f"⏳ Encargado, falta mercadería: {pendiente} un. pedida(s) por {clientes}"
+            tip = (
+                f"Encargado, falta mercadería: {pendiente} un. pedida(s) por {clientes}"
+            )
         for c in range(min(self.table.columnCount(), 9)):
             item = self.table.item(row, c)
             if item is None:
@@ -3759,7 +3817,7 @@ class StockView(QMainWindow):
                 return
             unidades = sum(int(p.get("encargo_ingresado") or 0) for p in ingresaron)
             banner.setText(
-                f"📦 Ingresó mercadería encargada: {len(ingresaron)} producto(s), "
+                f"Ingresó mercadería encargada: {len(ingresaron)} producto(s), "
                 f"{unidades} un. reservadas para clientes — aparecen primero y resaltados. "
                 "Clic para ver los encargos."
             )
@@ -4242,7 +4300,7 @@ class StockView(QMainWindow):
             cols = [
                 "Nombre",
                 "Material",
-                "Categor?a",
+                "Categoría",
                 "Medida",
                 "Fabricante",
                 "Color",
@@ -4258,7 +4316,7 @@ class StockView(QMainWindow):
             cols = [
                 "Nombre",
                 "Material",
-                "Categor?a",
+                "Categoría",
                 "Medida",
                 "Fabricante",
                 "Color",
@@ -4482,7 +4540,7 @@ class StockView(QMainWindow):
 
             # Ícono + título
             header = QHBoxLayout()
-            icon_lbl = QLabel("🔐")
+            icon_lbl = iconos.Etiqueta("", "candado")
             icon_lbl.setStyleSheet(
                 "font-size: 28px; background: transparent; border: none;"
             )
@@ -4533,7 +4591,7 @@ class StockView(QMainWindow):
             btns.setSpacing(scale(10))
             cancel_btn = QPushButton("Cancelar")
             cancel_btn.setObjectName("cancel_btn")
-            ok_btn = QPushButton("✓  Confirmar")
+            ok_btn = iconos.Boton("Confirmar", "check")
             ok_btn.setObjectName("ok_btn")
             ok_btn.setMinimumHeight(scale(42))
             cancel_btn.setMinimumHeight(scale(42))
@@ -4831,7 +4889,7 @@ class StockView(QMainWindow):
         _populate_prod_table()
         left_lay.addWidget(prod_table, 1)
 
-        add_hint = QLabel("↑ Doble clic para agregar al combo")
+        add_hint = iconos.Etiqueta("Doble clic para agregar al combo", "flecha_arriba")
         add_hint.setStyleSheet(f"color:{_c('TEXT_MUTED','#6b7280')};font-size:11px;")
         add_hint.setAlignment(Qt.AlignCenter)
         left_lay.addWidget(add_hint)
@@ -4930,7 +4988,7 @@ class StockView(QMainWindow):
             f"background:{_c('SURFACE','#252530')};color:{_c('TEXT','#e5e7eb')};"
             f"border-radius:10px;padding:9px 20px;font-weight:800;"
         )
-        create_btn = QPushButton("✓  Crear combo")
+        create_btn = iconos.Boton("Crear combo", "check")
         create_btn.setCursor(Qt.PointingHandCursor)
         create_btn.setStyleSheet(
             f"background:#22c55e;color:#0a1a0a;border-radius:10px;padding:9px 24px;font-weight:900;"
@@ -5077,7 +5135,7 @@ class StockView(QMainWindow):
                 combo_list.setCellWidget(r, 2, qty_w)
 
                 # Botón eliminar
-                del_btn = QPushButton("✕")
+                del_btn = iconos.Boton("", "cerrar")
                 del_btn.setFixedSize(28, 28)
                 del_btn.setStyleSheet(
                     "QPushButton{background:transparent;color:#ef4444;border:none;font-weight:900;font-size:13px;}"
@@ -5227,7 +5285,7 @@ class StockView(QMainWindow):
             if not ok:
                 QMessageBox.warning(dlg, "Crear combo", msg)
                 return
-            QMessageBox.information(dlg, "Combo creado", f"✅ {msg}")
+            QMessageBox.information(dlg, "Combo creado", f"{msg}")
             dlg.accept()
             self.load_data()
 
@@ -5258,7 +5316,7 @@ class StockView(QMainWindow):
 
         if not dup_groups:
             QMessageBox.information(
-                self, "Sin duplicados", "✅ No hay combos duplicados en este local."
+                self, "Sin duplicados", "No hay combos duplicados en este local."
             )
             return
 
@@ -5268,9 +5326,9 @@ class StockView(QMainWindow):
         for group in dup_groups:
             keep = group[0]
             delete_them = group[1:]
-            lines.append(f"✔ Conservar: «{keep.get('nombre')}»")
+            lines.append(f"Conservar: «{keep.get('nombre')}»")
             for d in delete_them:
-                lines.append(f"  ✕ Eliminar: «{d.get('nombre')}»")
+                lines.append(f"Eliminar: «{d.get('nombre')}»")
         detail = "\n".join(lines)
 
         res = QMessageBox.question(
@@ -5298,7 +5356,7 @@ class StockView(QMainWindow):
 
         if deleted:
             QMessageBox.information(
-                self, "Listo", f"✅ Se eliminaron {deleted} combo(s) duplicado(s)."
+                self, "Listo", f"Se eliminaron {deleted} combo(s) duplicado(s)."
             )
             self.load_data()
         if errors:
@@ -5683,7 +5741,9 @@ class StockView(QMainWindow):
                 price_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 prod_table_ed.setItem(row, 2, price_item)
 
-        add_hint_ed = QLabel("↑ Doble clic para agregar al combo")
+        add_hint_ed = iconos.Etiqueta(
+            "Doble clic para agregar al combo", "flecha_arriba"
+        )
         add_hint_ed.setStyleSheet(
             f"color:{_ce('TEXT_MUTED','#6b7280')};font-size:11px;"
         )
@@ -5758,7 +5818,7 @@ class StockView(QMainWindow):
             f"background:{_ce('SURFACE','#252530')};color:{_ce('TEXT','#e5e7eb')};"
             f"border-radius:10px;padding:9px 20px;font-weight:800;"
         )
-        save_btn = QPushButton("✓  Guardar cambios")
+        save_btn = iconos.Boton("Guardar cambios", "check")
         save_btn.setCursor(Qt.PointingHandCursor)
         save_btn.setStyleSheet(
             "background:#3b82f6;color:#fff;border-radius:10px;padding:9px 24px;font-weight:900;"
@@ -5881,7 +5941,7 @@ class StockView(QMainWindow):
                 plus_btn_it.clicked.connect(_plus_fn_it)
                 combo_list_ed.setCellWidget(r, 2, qty_w_it)
 
-                del_btn_it = QPushButton("✕")
+                del_btn_it = iconos.Boton("", "cerrar")
                 del_btn_it.setFixedSize(28, 28)
                 del_btn_it.setStyleSheet(
                     "QPushButton{background:transparent;color:#ef4444;border:none;font-weight:900;font-size:13px;}"
@@ -6003,7 +6063,7 @@ class StockView(QMainWindow):
             if not ok:
                 QMessageBox.warning(dlg, "Editar combo", msg)
                 return
-            QMessageBox.information(dlg, "Combo actualizado", f"✅ {msg}")
+            QMessageBox.information(dlg, "Combo actualizado", f"{msg}")
             dlg.accept()
             self.load_data()
 
@@ -6191,12 +6251,15 @@ class StockView(QMainWindow):
                         if ok_count:
                             self._reset_edit_timeout()
                             self._show_toast(
-                                f"✅ Precio actualizado en {ok_count} producto{'s' if ok_count != 1 else ''}"
+                                f"Precio actualizado en {ok_count} producto{'s' if ok_count != 1 else ''}",
+                                tipo="ok",
                             )
                             if self._is_consolidated_view():
                                 self._schedule_reload(300)
                         if err_msg:
-                            self._show_toast(f"❌ {err_msg}", persistent=True)
+                            self._show_toast(
+                                f"{err_msg}", persistent=True, tipo="error"
+                            )
                     except Exception:
                         pass
 
@@ -6206,7 +6269,7 @@ class StockView(QMainWindow):
             t.start()
         except Exception as e:
             try:
-                self._show_toast(f"❌ Error: {str(e)}", persistent=True)
+                self._show_toast(f"Error: {str(e)}", persistent=True, tipo="error")
             except Exception:
                 pass
 
@@ -6648,12 +6711,15 @@ class StockView(QMainWindow):
                         errors.append(msg)
                 if ok_any:
                     self._reset_edit_timeout()
-                    self._show_toast("✅ Código actualizado en todos los locales")
+                    self._show_toast(
+                        "Código actualizado en todos los locales", tipo="ok"
+                    )
                     self._schedule_reload(200)
                 else:
                     self._show_toast(
-                        f"❌ Error actualizando código: {errors[0] if errors else 'No se pudo actualizar'}",
+                        f"Error actualizando código: {errors[0] if errors else 'No se pudo actualizar'}",
                         persistent=True,
+                        tipo="error",
                     )
                 dialog.accept()
                 return
@@ -6671,11 +6737,11 @@ class StockView(QMainWindow):
             ok, msg = qa.execute_update_field(payload)
             if ok:
                 self._reset_edit_timeout()
-                self._show_toast("✅ Código actualizado")
+                self._show_toast("Código actualizado", tipo="ok")
                 self._merge_exact_duplicates(target_local)
             else:
                 self._update_product_field(product_id, "codigo", old_value)
-                self._show_toast(f"❌ Error {msg}", persistent=True)
+                self._show_toast(f"Error {msg}", persistent=True, tipo="error")
             dialog.accept()
 
         save_btn.clicked.connect(on_save)
@@ -7333,7 +7399,7 @@ class StockView(QMainWindow):
                 return
             if not _is_allowed(txt):
                 preview_label.setStyleSheet("color: #ef4444; font-weight: bold;")
-                preview_label.setText("❌ Solo números, +, - o %")
+                preview_label.setText("Solo números, +, - o %")
                 return
             try:
                 new_cost_val = sm._compute_new_price_from_str(current_cost, txt)
@@ -7346,7 +7412,7 @@ class StockView(QMainWindow):
                 preview_label.setStyleSheet("color: #10B981; font-weight: bold;")
             except Exception:
                 preview_label.setStyleSheet("color: #ef4444; font-weight: bold;")
-                preview_label.setText("❌ Formato inválido")
+                preview_label.setText("Formato inválido")
 
         def on_cost_changed(text):
             formatted = _format_if_numeric(text)
@@ -7372,16 +7438,18 @@ class StockView(QMainWindow):
         def on_save_cost():
             txt = cost_input.text().strip()
             if not txt:
-                self._show_toast("❌ Ingresa un costo válido", persistent=True)
+                self._show_toast(
+                    "Ingresa un costo válido", persistent=True, tipo="error"
+                )
                 return
             if not _is_allowed(txt):
-                self._show_toast("❌ Formato inválido", persistent=True)
+                self._show_toast("Formato inválido", persistent=True, tipo="error")
                 return
             try:
                 new_cost_val = sm._compute_new_price_from_str(current_cost, txt)
                 if new_cost_val < 0:
                     self._show_toast(
-                        "❌ El costo no puede ser negativo", persistent=True
+                        "El costo no puede ser negativo", persistent=True, tipo="error"
                     )
                     return
                 old_value = product.get("precio_costo", 0)
@@ -7407,13 +7475,15 @@ class StockView(QMainWindow):
                             errors.append(msg)
                     if ok_any:
                         self._reset_edit_timeout()
-                        self._show_toast("✅ Costo actualizado en todos los locales")
+                        self._show_toast(
+                            "Costo actualizado en todos los locales", tipo="ok"
+                        )
                         for loc in ids_by_local.keys():
                             self._merge_exact_duplicates(loc)
                         self._schedule_reload(200)
                     else:
                         err = errors[0] if errors else "No se pudo actualizar"
-                        self._show_toast(f"❌ {err}", persistent=True)
+                        self._show_toast(f"{err}", persistent=True, tipo="error")
                     dialog.accept()
                     return
 
@@ -7429,15 +7499,15 @@ class StockView(QMainWindow):
                 ok, msg = qa.execute_update_field(payload)
                 if ok:
                     self._reset_edit_timeout()
-                    self._show_toast("✅ Costo actualizado")
+                    self._show_toast("Costo actualizado", tipo="ok")
                     if self._is_consolidated_view():
                         self._schedule_reload(200)
                 else:
                     self._update_product_field(product_id, "precio_costo", old_value)
-                    self._show_toast(f"❌ {msg}", persistent=True)
+                    self._show_toast(f"{msg}", persistent=True, tipo="error")
                 dialog.accept()
             except Exception as e:
-                self._show_toast(f"❌ Error: {str(e)}", persistent=True)
+                self._show_toast(f"Error: {str(e)}", persistent=True, tipo="error")
 
         save_btn.clicked.connect(on_save_cost)
         cancel_btn.clicked.connect(dialog.reject)
@@ -7482,7 +7552,7 @@ class StockView(QMainWindow):
                 return
             if not _is_allowed(txt):
                 preview_label.setStyleSheet("color: #ef4444; font-weight: bold;")
-                preview_label.setText("❌ Solo números, +, - o %")
+                preview_label.setText("Solo números, +, - o %")
                 return
             try:
                 new_price_val = sm._compute_new_price_from_str(current_price, txt)
@@ -7493,7 +7563,7 @@ class StockView(QMainWindow):
                 preview_label.setStyleSheet("color: #10B981; font-weight: bold;")
             except Exception:
                 preview_label.setStyleSheet("color: #ef4444; font-weight: bold;")
-                preview_label.setText("❌ Formato inválido")
+                preview_label.setText("Formato inválido")
 
         def on_price_changed(text):
             formatted = _format_if_numeric(text)
@@ -7519,17 +7589,19 @@ class StockView(QMainWindow):
         def on_save_price():
             txt = price_input.text().strip()
             if not txt:
-                self._show_toast("❌ Ingresa un precio", persistent=True)
+                self._show_toast("Ingresa un precio", persistent=True, tipo="error")
                 return
             if not _is_allowed(txt):
                 self._show_toast(
-                    "❌ Solo números, +, - o % en el precio", persistent=True
+                    "Solo números, +, - o % en el precio", persistent=True, tipo="error"
                 )
                 return
             try:
                 new_price_val = sm._compute_new_price_from_str(current_price, txt)
                 if new_price_val <= 0:
-                    self._show_toast("❌ Precio debe ser mayor a 0", persistent=True)
+                    self._show_toast(
+                        "Precio debe ser mayor a 0", persistent=True, tipo="error"
+                    )
                     return
                 old_value = product.get("precio_venta")
                 if ids_by_local:
@@ -7556,7 +7628,8 @@ class StockView(QMainWindow):
                         self._reset_edit_timeout()
                         formatted = f"${new_price_val:,.0f}".replace(",", ".")
                         self._show_toast(
-                            f"✅ Precio actualizado: {formatted} en todos los locales"
+                            f"Precio actualizado: {formatted} en todos los locales",
+                            tipo="ok",
                         )
                         self._merge_exact_duplicates(local_override or self.local)
                         for loc in ids_by_local.keys():
@@ -7565,8 +7638,9 @@ class StockView(QMainWindow):
                             self._schedule_reload(200)
                     else:
                         self._show_toast(
-                            f"❌ {errors[0] if errors else 'No se pudo actualizar'}",
+                            f"{errors[0] if errors else 'No se pudo actualizar'}",
                             persistent=True,
+                            tipo="error",
                         )
                     dialog.accept()
                     return
@@ -7584,17 +7658,17 @@ class StockView(QMainWindow):
                 if ok:
                     self._reset_edit_timeout()
                     formatted = f"${new_price_val:,.0f}".replace(",", ".")
-                    self._show_toast(f"✅ Precio actualizado: {formatted}")
+                    self._show_toast(f"Precio actualizado: {formatted}", tipo="ok")
                     self._reset_edit_timeout()
                     self._merge_exact_duplicates(local_override or self.local)
                     if self._is_consolidated_view():
                         self._schedule_reload(200)
                 else:
                     self._update_product_field(product_id, "precio_venta", old_value)
-                    self._show_toast(f"❌ {msg}", persistent=True)
+                    self._show_toast(f"{msg}", persistent=True, tipo="error")
                 dialog.accept()
             except Exception as e:
-                self._show_toast(f"❌ Error: {str(e)}", persistent=True)
+                self._show_toast(f"Error: {str(e)}", persistent=True, tipo="error")
 
         save_btn.clicked.connect(on_save_price)
         cancel_btn.clicked.connect(dialog.reject)
@@ -7611,7 +7685,7 @@ class StockView(QMainWindow):
 
         qty, nuevo_estado, nuevo_precio, motivo = dialog.values()
         if qty <= 0 or qty > current_qty:
-            self._show_toast("❌ Cantidad inválida", persistent=True)
+            self._show_toast("Cantidad inválida", persistent=True, tipo="error")
             return
         if (
             nuevo_estado.strip().lower() == current_estado.strip().lower()
@@ -7620,7 +7694,9 @@ class StockView(QMainWindow):
             self._show_toast("Sin cambios a aplicar", persistent=True)
             return
         if nuevo_estado.strip().lower() == "reacondicionado" and not motivo:
-            self._show_toast("❌ Motivo requerido para Reacondicionado", persistent=True)
+            self._show_toast(
+                "Motivo requerido para Reacondicionado", persistent=True, tipo="error"
+            )
             return
 
         # Permitir fijar nuevo precio en cualquier cambio de estado (ej. pasar a promoción con otro precio)
@@ -7637,11 +7713,11 @@ class StockView(QMainWindow):
         )
         if ok:
             self._reset_edit_timeout()
-            self._show_toast(f"✅ {qty} unidad(es) movidas a {nuevo_estado}")
+            self._show_toast(f"{qty} unidad(es) movidas a {nuevo_estado}", tipo="ok")
             self._merge_exact_duplicates(target_local)
             self._schedule_reload(300)
         else:
-            self._show_toast(f"❌ {msg}", persistent=True)
+            self._show_toast(f"{msg}", persistent=True, tipo="error")
 
     def create_form(self):
         """Crea el formulario para agregar productos"""
@@ -9077,12 +9153,15 @@ class StockView(QMainWindow):
                     try:
                         qa.execute_transfer(payload)
                         self._show_toast(
-                            f"✅ {cantidad} unidades transferidas a {local_destino}"
+                            f"{cantidad} unidades transferidas a {local_destino}",
+                            tipo="ok",
                         )
                         self._schedule_reload(500)
                     except Exception as e:
                         self._show_toast(
-                            f"❌ Error en transferencia: {str(e)}", persistent=True
+                            f"Error en transferencia: {str(e)}",
+                            persistent=True,
+                            tipo="error",
                         )
 
                 dialog.accept()
@@ -9093,7 +9172,9 @@ class StockView(QMainWindow):
 
         except Exception as e:
             logger.error(f"Error en transfer_product: {e}")
-            self._show_toast(f"❌ Error en transferencia: {str(e)}", persistent=True)
+            self._show_toast(
+                f"Error en transferencia: {str(e)}", persistent=True, tipo="error"
+            )
 
     def delete_product(self, product: dict):
         """Elimina un producto (solo admin y en local específico)."""
@@ -9246,13 +9327,16 @@ class StockView(QMainWindow):
                                 last_error = f"{loc}: {e}"
                         if success_count > 0:
                             self._show_toast(
-                                f"✅ Código actualizado en {success_count} locales"
+                                f"Código actualizado en {success_count} locales",
+                                tipo="ok",
                             )
                             self._reset_edit_timeout()
                         else:
                             msg = last_error or "No se pudo actualizar"
                             self._show_toast(
-                                f"❌ Error actualizando código: {msg}", persistent=True
+                                f"Error actualizando código: {msg}",
+                                persistent=True,
+                                tipo="error",
                             )
                             item.setBackground(QColor(239, 68, 68, 30))
 
@@ -9268,7 +9352,9 @@ class StockView(QMainWindow):
                         try:
                             new_qty = int(new_value)
                         except ValueError:
-                            self._show_toast("❌ Cantidad inválida", persistent=True)
+                            self._show_toast(
+                                "Cantidad inválida", persistent=True, tipo="error"
+                            )
                             item.setBackground(QColor(239, 68, 68, 30))
                             return
 
@@ -9312,7 +9398,9 @@ class StockView(QMainWindow):
                                 except Exception:
                                     pass
                                 self._log_audit(pid, "cantidad", old_qty, new_qty)
-                                self._show_toast(f"✅ Cantidad actualizada: {new_qty}")
+                                self._show_toast(
+                                    f"Cantidad actualizada: {new_qty}", tipo="ok"
+                                )
                                 self._reset_edit_timeout()
                         else:
                             # No hay producto en ese local: crear si cantidad>0
@@ -9343,14 +9431,16 @@ class StockView(QMainWindow):
                                 success, msg = qa.execute_add_product(payload)
                                 if success:
                                     self._show_toast(
-                                        f"✅ Producto agregado en {loc} con cantidad {new_qty}"
+                                        f"Producto agregado en {loc} con cantidad {new_qty}",
+                                        tipo="ok",
                                     )
                                     # Recargar para sincronizar ids y vistas
                                     self._schedule_reload(0)
                                 else:
                                     self._show_toast(
-                                        f"❌ No se pudo crear producto: {msg}",
+                                        f"No se pudo crear producto: {msg}",
                                         persistent=True,
+                                        tipo="error",
                                     )
                         # Quitar highlight de forma segura
                         row_idx, col_idx = item.row(), item.column()
@@ -9396,7 +9486,7 @@ class StockView(QMainWindow):
             # 1. VERIFICAR PERMISOS
             has_permission, permission_msg = self._check_edit_permission(col, field)
             if not has_permission:
-                self._show_toast(f"🔒 {permission_msg}", persistent=True)
+                self._show_toast(f"{permission_msg}", persistent=True, tipo="alerta")
                 item.setBackground(QColor(239, 68, 68, 50))  # Rojo
                 # Revertir valor
                 self._editing_enabled = False
@@ -9449,14 +9539,14 @@ class StockView(QMainWindow):
                         # AUDITORÍA
                         self._log_audit(product_id, "cantidad", old_qty, new_qty)
 
-                        self._show_toast(f"✅ Cantidad actualizada: {new_qty}")
+                        self._show_toast(f"Cantidad actualizada: {new_qty}", tipo="ok")
                         self._reset_edit_timeout()
 
                         # Actualizar cache local
                         if product_id in self._products_by_id:
                             self._products_by_id[product_id]["cantidad"] = new_qty
                 except ValueError:
-                    self._show_toast("❌ Cantidad inválida", persistent=True)
+                    self._show_toast("Cantidad inválida", persistent=True, tipo="error")
                     item.setBackground(QColor(239, 68, 68, 30))  # Rojo suave
                     return
 
@@ -9495,7 +9585,7 @@ class StockView(QMainWindow):
                     item.setBackground(QColor(16, 185, 129, 30))  # Verde suave
                     self._editing_enabled = True
 
-                    self._show_toast(f"✅ Precio actualizado: {formatted}")
+                    self._show_toast(f"Precio actualizado: {formatted}", tipo="ok")
                     self._reset_edit_timeout()
 
                     # Actualizar cache local
@@ -9503,7 +9593,9 @@ class StockView(QMainWindow):
                         self._products_by_id[product_id]["precio_venta"] = new_price
 
                 except ValueError as e:
-                    self._show_toast(f"❌ Precio inválido: {str(e)}", persistent=True)
+                    self._show_toast(
+                        f"Precio inválido: {str(e)}", persistent=True, tipo="error"
+                    )
                     item.setBackground(QColor(239, 68, 68, 30))  # Rojo suave
                     return
 
@@ -9543,7 +9635,7 @@ class StockView(QMainWindow):
 
         except Exception as e:
             logger.error(f"Error in on_item_changed: {e}")
-            self._show_toast(f"❌ Error: {str(e)}", persistent=True)
+            self._show_toast(f"Error: {str(e)}", persistent=True, tipo="error")
             if item:
                 item.setBackground(QColor(239, 68, 68, 30))
 
@@ -10190,7 +10282,9 @@ class StockView(QMainWindow):
                     if now_ts - last_ts > 30:
                         self._last_offline_warn_ts = now_ts
                         self._show_toast(
-                            "⚠️ Sin conexión a la base de datos", persistent=True
+                            "Sin conexión a la base de datos",
+                            persistent=True,
+                            tipo="alerta",
                         )
             except Exception:
                 pass
@@ -10244,7 +10338,9 @@ class StockView(QMainWindow):
             table.setUpdatesEnabled(True)
         except Exception as e:
             logger.error(f"Error en on_data_loaded: {e}")
-            self._show_toast(f"❌ Error cargando datos: {e}", persistent=True)
+            self._show_toast(
+                f"Error cargando datos: {e}", persistent=True, tipo="error"
+            )
 
     def _schedule_reload(self, ms: int = 0):
         """Agenda una recarga de datos sin bloquear la UI."""
@@ -10287,6 +10383,25 @@ class StockView(QMainWindow):
             self._apply_client_filters()
             return  # datos frescos: _schedule_reload invalida si hay ediciones
 
+        # Sin datos en memoria: se muestra YA lo último que se guardó en esta PC (se lee
+        # en milésimas) y la carga real lo reemplaza en cuanto llega. Solo la primera
+        # vez por local: después de editar algo, mostrar el caché viejo haría "parpadear"
+        # el valor anterior.
+        frescos = getattr(self, "_locales_frescos", None)
+        if frescos is None:
+            frescos = self._locales_frescos = set()
+        if self.view_local not in self._raw_cache and self.view_local not in frescos:
+            try:
+                previo = offline_store.get_cached_stock(self.view_local)
+                if previo:
+                    self._raw_cache[self.view_local] = list(previo)
+                    try:
+                        self._apply_filter_options(list(previo))
+                    except Exception:
+                        pass
+                    self._apply_client_filters()
+            except Exception:
+                pass
         try:
             # Sin esperar: cada carga lleva su load_id y la vieja se descarta sola; esperar
             # hasta 0,8 s acá congelaba la pantalla al entrar a Stock.
@@ -10294,7 +10409,7 @@ class StockView(QMainWindow):
         except Exception:
             pass
         try:
-            self.loading_bar.setVisible(True)
+            self.loading_bar.setVisible(True)  # sigue cargando lo actualizado
         except Exception:
             pass
         t = LoadingThread(
@@ -10323,6 +10438,10 @@ class StockView(QMainWindow):
         data = list(products or [])
         self._raw_cache[self.view_local] = data
         _stock_module_cache[self.view_local] = data
+        try:
+            self._locales_frescos.add(self.view_local)
+        except Exception:
+            self._locales_frescos = {self.view_local}
         try:
             self._apply_filter_options(data)
         except Exception:
@@ -10622,6 +10741,10 @@ class StockView(QMainWindow):
 
         def _center_widget(btn: QPushButton) -> QWidget:
             container = QWidget()
+            # Fondo transparente solo para el contenedor (no para los botones de adentro):
+            # si no, en las filas alternas se veía un recuadro oscuro detrás del botón.
+            container.setObjectName("celdaAccion")
+            container.setStyleSheet("QWidget#celdaAccion { background: transparent; }")
             container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
             layout = QGridLayout(container)
             layout.setContentsMargins(0, 0, 0, 0)
@@ -10629,11 +10752,11 @@ class StockView(QMainWindow):
             return container
 
         # ===== BOTÓN + (col 12) =====
-        plus_btn = QPushButton("+")
+        plus_btn = iconos.Boton("", "mas", tam=16)
         try:
-            plus_btn.setFixedSize(scale(34), scale(34))
+            plus_btn.setFixedSize(scale(32), scale(32))
         except Exception:
-            plus_btn.setFixedSize(34, 34)
+            plus_btn.setFixedSize(32, 32)
         plus_btn.setCursor(Qt.PointingHandCursor)
         plus_btn.setEnabled(
             self._can_edit_stock() and not self.read_only and not is_combo
@@ -10643,18 +10766,17 @@ class StockView(QMainWindow):
         plus_btn.setStyleSheet(
             """
             QPushButton {
-                background: #22C55E;
-                color: white;
-                border: none;
-                border-radius: 8px;
-                font-weight: 900;
-                font-size: 16px;
+                background: rgba(34,197,94,0.14);
+                color: #4ADE80;
+                border: 1px solid rgba(34,197,94,0.45);
+                border-radius: 10px;
                 padding: 0px;
                 margin: 0px;
             }
-            QPushButton:hover { background: #16A34A; }
-            QPushButton:pressed { background: #15803D; }
-            QPushButton:disabled { background: #2a3a2a; color: #555; }
+            QPushButton:hover { background: rgba(34,197,94,0.30); }
+            QPushButton:pressed { background: rgba(34,197,94,0.42); }
+            QPushButton:disabled { background: rgba(255,255,255,0.03);
+                color: #4a4a55; border-color: rgba(255,255,255,0.06); }
         """
         )
         plus_btn.clicked.connect(
@@ -10665,11 +10787,11 @@ class StockView(QMainWindow):
         self.table.setCellWidget(row, 9, container_8)
 
         # ===== BOTÓN - (col 12) =====
-        minus_btn = QPushButton("-")
+        minus_btn = iconos.Boton("", "menos", tam=16)
         try:
-            minus_btn.setFixedSize(scale(34), scale(34))
+            minus_btn.setFixedSize(scale(32), scale(32))
         except Exception:
-            minus_btn.setFixedSize(34, 34)
+            minus_btn.setFixedSize(32, 32)
         minus_btn.setCursor(Qt.PointingHandCursor)
         minus_btn.setEnabled(
             self._can_edit_stock() and not self.read_only and not is_combo
@@ -10679,18 +10801,17 @@ class StockView(QMainWindow):
         minus_btn.setStyleSheet(
             """
             QPushButton {
-                background: #C56A6A;
-                color: white;
-                border: none;
-                border-radius: 8px;
-                font-weight: 900;
-                font-size: 16px;
+                background: rgba(239,68,68,0.14);
+                color: #F87171;
+                border: 1px solid rgba(239,68,68,0.45);
+                border-radius: 10px;
                 padding: 0px;
                 margin: 0px;
             }
-            QPushButton:hover { background: #b05555; }
-            QPushButton:pressed { background: #9a4444; }
-            QPushButton:disabled { background: #3a2a2a; color: #555; }
+            QPushButton:hover { background: rgba(239,68,68,0.30); }
+            QPushButton:pressed { background: rgba(239,68,68,0.42); }
+            QPushButton:disabled { background: rgba(255,255,255,0.03);
+                color: #4a4a55; border-color: rgba(255,255,255,0.06); }
         """
         )
         minus_btn.clicked.connect(
@@ -10701,29 +10822,27 @@ class StockView(QMainWindow):
         self.table.setCellWidget(row, 10, container_9)
 
         # Botón Transferir (col 12) - MÁS GRANDE Y VISIBLE
-        transfer_btn = QPushButton("Transferir")
+        transfer_btn = iconos.Boton("Transferir", "transferir", tam=15)
         try:
-            transfer_btn.setFixedSize(scale(82), scale(28))
+            transfer_btn.setFixedSize(scale(104), scale(30))
         except Exception:
-            transfer_btn.setFixedSize(82, 28)
+            transfer_btn.setFixedSize(104, 30)
+        transfer_btn.setCursor(Qt.PointingHandCursor)
         transfer_btn.setStyleSheet(
             """
             QPushButton {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #FBBF24, stop:1 #F59E0B);
-                color: #1a1a22;
-                border: 1px solid #D97706;
-                border-radius: 8px;
-                font-weight: 800;
+                background: rgba(230,184,0,0.12);
+                color: #F5D060;
+                border: 1px solid rgba(230,184,0,0.50);
+                border-radius: 10px;
+                font-weight: 700;
                 font-size: 11px;
-                padding: 0px 6px;
+                padding: 0px 8px;
             }
-            QPushButton:hover {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #F59E0B, stop:1 #D97706);
-                border-color: #B45309;
-            }
-            QPushButton:pressed { background: #B45309; }
+            QPushButton:hover { background: rgba(230,184,0,0.26); }
+            QPushButton:pressed { background: rgba(230,184,0,0.38); }
+            QPushButton:disabled { background: rgba(255,255,255,0.03);
+                color: #4a4a55; border-color: rgba(255,255,255,0.06); }
         """
         )
         transfer_btn.setEnabled((not self.read_only) and not is_combo)
@@ -10949,14 +11068,15 @@ class StockView(QMainWindow):
 
                 # Toast de éxito
                 op_name = "incrementado" if delta > 0 else "decrementado"
-                self._show_toast(f"✅ Stock {op_name}: {delta:+d}")
+                self._show_toast(f"Stock {op_name}: {delta:+d}", tipo="ok")
             else:
                 logger.error(
                     f"Stock operation failed: {response.get('msg', 'Unknown error')}"
                 )
                 self._show_toast(
-                    f"❌ Error: {response.get('msg', 'Error desconocido')}",
+                    f"Error: {response.get('msg', 'Error desconocido')}",
                     persistent=True,
+                    tipo="error",
                 )
 
         except Exception as e:
@@ -10973,7 +11093,7 @@ class StockView(QMainWindow):
             else:
                 err = str(info)
             logger.error(f"Stock operation error: {err}")
-            self._show_toast(f"❌ Error: {err}", persistent=True)
+            self._show_toast(f"Error: {err}", persistent=True, tipo="error")
         except Exception as e:
             logger.error(f"Error manejando error de operación: {e}")
 
@@ -10998,7 +11118,7 @@ class StockView(QMainWindow):
         """Handler cuando cambia el tamaño de la cola."""
         try:
             if count > 0:
-                self.queue_banner.setText(f"⏳ Cola: {count} operaciones")
+                self.queue_banner.setText(f"Cola: {count} operaciones")
                 self.queue_banner.setVisible(True)
             else:
                 self.queue_banner.setVisible(False)
@@ -11076,52 +11196,52 @@ class StockView(QMainWindow):
             if op_type == "increment":
                 product = self._products_by_id.get(payload.get("producto_id"))
                 if stage == "start":
-                    return f"🔄 Incrementando {payload['delta']} unidades..."
+                    return f"Incrementando {payload['delta']} unidades..."
                 elif stage == "success":
-                    return f"✅ Stock incrementado: +{payload['delta']}"
+                    return f"Stock incrementado: +{payload['delta']}"
                 else:
-                    return f"❌ Error al incrementar stock"
+                    return f"Error al incrementar stock"
 
             elif op_type == "decrement":
                 product = self._products_by_id.get(payload.get("producto_id"))
                 if stage == "start":
-                    return f"🔄 Decrementando {payload['delta']} unidades..."
+                    return f"Decrementando {payload['delta']} unidades..."
                 elif stage == "success":
-                    return f"✅ Stock decrementado: -{payload['delta']}"
+                    return f"Stock decrementado: -{payload['delta']}"
                 else:
-                    return f"❌ Error al decrementar stock"
+                    return f"Error al decrementar stock"
 
             elif op_type == "update_field":
                 field = payload.get("field")
                 value = payload.get("value")
                 if stage == "start":
-                    return f"🔄 Actualizando {field}..."
+                    return f"Actualizando {field}..."
                 elif stage == "success":
-                    return f"✅ {field.title()} actualizado"
+                    return f"{field.title()} actualizado"
                 else:
-                    return f"❌ Error al actualizar {field}"
+                    return f"Error al actualizar {field}"
 
             elif op_type == "transfer":
                 qty = payload.get("cantidad", 0)
                 to_local = payload.get("to_local", "")
                 if stage == "start":
-                    return f"🔄 Transfiriendo {qty} unidades a {to_local}..."
+                    return f"Transfiriendo {qty} unidades a {to_local}..."
                 elif stage == "success":
-                    return f"✅ {qty} unidades transferidas a {to_local}"
+                    return f"{qty} unidades transferidas a {to_local}"
                 else:
-                    return f"❌ Error en transferencia"
+                    return f"Error en transferencia"
 
             else:
                 if stage == "start":
-                    return "🔄 Procesando operación..."
+                    return "Procesando operación..."
                 elif stage == "success":
-                    return "✅ Operación completada"
+                    return "Operación completada"
                 else:
-                    return "❌ Error en operación"
+                    return "Error en operación"
 
         except Exception as e:
             logger.error(f"Error generando mensaje: {e}")
-            return "⚠️ Error inesperado"
+            return "Error inesperado"
 
     # ==================== PRODUCCIÓN: MÉTODOS CRÍTICOS ====================
 
@@ -11190,13 +11310,13 @@ class StockView(QMainWindow):
             if field == "cantidad":
                 qty = int(new_value)
                 if qty < 0:
-                    return False, "❌ Stock no puede ser negativo"
+                    return False, "Stock no puede ser negativo"
 
                 # 2. Alert stock bajo
                 if qty < 5 and self._should_alert_low_stock(product):
                     QMessageBox.warning(
                         self,
-                        "⚠️ Stock Bajo",
+                        "Stock Bajo",
                         f"Stock crítico: {qty} unidades\n"
                         f"Producto: {product.get('nombre', 'N/A')}\n\n"
                         "Considera hacer un pedido.",
@@ -11205,20 +11325,20 @@ class StockView(QMainWindow):
 
                 # 3. Límite máximo
                 if qty > 9999:
-                    return False, "❌ Stock máximo: 9999 unidades"
+                    return False, "Stock máximo: 9999 unidades"
 
             # 4. Precio debe ser mayor a 0
             if field == "precio_venta":
                 precio = int(new_value)
                 if precio <= 0:
-                    return False, "❌ Precio debe ser mayor a $0"
+                    return False, "Precio debe ser mayor a $0"
 
                 # 5. Validar margen mínimo
                 precio_costo = product.get("precio_costo", 0)
                 if precio_costo > 0 and precio < precio_costo:
                     respuesta = QMessageBox.question(
                         self,
-                        "⚠️ Precio Bajo Costo",
+                        "Precio Bajo Costo",
                         f"Precio de venta: ${precio:,.0f}\n"
                         f"Precio de costo: ${precio_costo:,.0f}\n\n"
                         f"¡Estás vendiendo con pérdida!\n"
@@ -11236,7 +11356,7 @@ class StockView(QMainWindow):
                     if change_pct > 50:  # Cambio > 50%
                         respuesta = QMessageBox.question(
                             self,
-                            "⚠️ Cambio de Precio Grande",
+                            "Cambio de Precio Grande",
                             f"Cambio del {change_pct:.1f}%:\n"
                             f"Anterior: ${old_price:,.0f}\n"
                             f"Nuevo: ${precio:,.0f}\n\n"
@@ -11250,15 +11370,15 @@ class StockView(QMainWindow):
             # 7. Nombre no puede estar vacío
             if field == "nombre":
                 if len(new_value.strip()) < 2:
-                    return False, "❌ Nombre debe tener al menos 2 caracteres"
+                    return False, "Nombre debe tener al menos 2 caracteres"
 
             return True, ""
 
         except ValueError as e:
-            return False, f"❌ Valor inválido: {str(e)}"
+            return False, f"Valor inválido: {str(e)}"
         except Exception as e:
             logger.error(f"Error en validación: {e}")
-            return False, f"❌ Error de validación: {str(e)}"
+            return False, f"Error de validación: {str(e)}"
 
     def _should_alert_low_stock(
         self, product: dict, cooldown_seconds: int = 300
@@ -11267,7 +11387,7 @@ class StockView(QMainWindow):
         # Desactivado: no mostrar alertas de stock bajo ni para locales ni admin
         return False
 
-    def _show_toast(self, message: str, persistent: bool = False):
+    def _show_toast(self, message: str, persistent: bool = False, tipo=None):
         # Muestra un toast con el mensaje dado.
         try:
             from utils.toast import Toast
@@ -11275,7 +11395,7 @@ class StockView(QMainWindow):
             if not hasattr(self, "_toast"):
                 self._toast = Toast(self)
             duration = 2000
-            self._toast.show_message(message, duration=duration)
+            self._toast.show_message(message, duration=duration, tipo=tipo)
         except Exception as e:
             logger.error(f"Error mostrando toast: {e}")
             sb = (
@@ -11527,15 +11647,17 @@ class StockView(QMainWindow):
 
                 ok, message = qa.execute_update_field(payload)
                 if ok:
-                    self._show_toast("✅ Categoría actualizada exitosamente.")
+                    self._show_toast("Categoría actualizada exitosamente.", tipo="ok")
                 else:
                     self._update_product_field(product_id, "categoria", old_value)
                     self._show_toast(
-                        f"❌ Error al actualizar categoría: {message}", persistent=True
+                        f"Error al actualizar categoría: {message}",
+                        persistent=True,
+                        tipo="error",
                     )
             else:
                 self._show_toast(
-                    "❌ No se seleccionó ninguna categoría.", persistent=True
+                    "No se seleccionó ninguna categoría.", persistent=True, tipo="error"
                 )
 
             dialog.accept()

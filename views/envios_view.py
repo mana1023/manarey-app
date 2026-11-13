@@ -8,6 +8,8 @@ from PySide6.QtCore import QAbstractTableModel, Qt, QThread, Signal
 from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtGui import QPixmap as _QPixmap
 
+from utils import iconos
+
 try:
     import app_theme as _theme
 
@@ -305,7 +307,7 @@ class EnviosWindow(QMainWindow):
         header = QHBoxLayout()
         header.setSpacing(14)
         if self.back_command:
-            back_btn = QPushButton("← Volver")
+            back_btn = iconos.Boton("Volver", "volver")
             back_btn.setCursor(Qt.PointingHandCursor)
             try:
                 import app_theme as _at_bk
@@ -1023,7 +1025,7 @@ class EnviosWindow(QMainWindow):
         tbl.setColumnCount(6)
         tbl.setHorizontalHeaderLabels(
             [
-                "✓",
+                "",
                 "Producto  /  Cliente — Dirección",
                 "Color",
                 "Medida",
@@ -1275,14 +1277,14 @@ class EnviosWindow(QMainWindow):
             )
 
         # ── Resumen textual ─────────────────────────────────────────────────
-        resumen_lines = [f"🏪 <b>Sale de: {start_local}</b>"]
+        resumen_lines = [f"<b>Sale de: {start_local}</b>"]
         for loc in seen_locals_ordered[1:]:
-            resumen_lines.append(f"🏪 Busca en: <b>{loc}</b>")
+            resumen_lines.append(f"Busca en: <b>{loc}</b>")
         for venta, combos in selected_orders:
             nombre = venta.get("cliente_nombre") or "cliente"
             dir_fmt = self._format_direccion(venta) or "(sin dirección)"
             items = venta.get("items") or []
-            resumen_lines.append(f"<br>📦 <b>{nombre}</b> — {dir_fmt}")
+            resumen_lines.append(f"<br><b>{nombre}</b> — {dir_fmt}")
             for idx, it in enumerate(items):
                 pnombre = it.get("producto_nombre") or it.get("nombre") or "producto"
                 ploc = combos[idx].currentText() if idx < len(combos) else "?"
@@ -1315,7 +1317,7 @@ class EnviosWindow(QMainWindow):
 
         # ── Mostrar resultado: QR + resumen ─────────────────────────────────
         qr_dlg = QDialog(self)
-        qr_dlg.setWindowTitle("Ruta generada ✓")
+        qr_dlg.setWindowTitle("Ruta generada")
         qr_dlg.setMinimumWidth(740)
         qr_layout = QHBoxLayout(qr_dlg)
         qr_layout.setContentsMargins(14, 14, 14, 14)
@@ -1344,7 +1346,7 @@ class EnviosWindow(QMainWindow):
         scroll.setWidget(inner)
         left_vl.addWidget(scroll, 1)
 
-        open_btn = QPushButton("🗺  Abrir en navegador")
+        open_btn = iconos.Boton("Abrir en navegador", "mapa")
         open_btn.setStyleSheet(
             f"background:{_T('GOLD',PRIMARY)}; color:#111; font-weight:bold; padding:8px 14px;"
             "border-radius:6px; margin-top:6px;"

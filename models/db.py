@@ -216,6 +216,16 @@ def _init_pool_if_needed():
                 dsn=dsn,
                 sslmode="require",
             )
+            # psycopg2 cierra al devolverla toda conexión que sobre por encima de
+            # minconn (=1): cada consulta en paralelo pagaba un handshake nuevo
+            # (~0,1 s). Se dejan hasta MANAREY_PG_POOL_MIN conexiones ociosas abiertas.
+            try:
+                _pool.minconn = max(
+                    1,
+                    min(max_pool, int(os.environ.get("MANAREY_PG_POOL_MIN", "5"))),
+                )
+            except Exception:
+                pass
             DB_URL = dsn
             if dsn != pool_urls[0]:
                 logger.warning(
@@ -316,6 +326,24 @@ def get_connection():
         logger.warning("La conexion del pool sigue invalida; usando conexion directa.")
         return _new_direct_connection()
     return _new_direct_connection()
+
+
+def precalentar_pool(cantidad: int = 4) -> None:
+    """Abre unas conexiones de más en segundo plano para que las primeras consultas
+    en paralelo (por ejemplo al abrir Stock) no esperen un handshake cada una."""
+    if not _pool:
+        return
+    conns = []
+    try:
+        for _ in range(max(0, int(cantidad))):
+            conns.append(_pool.getconn())
+    except Exception:
+        pass
+    for c in conns:
+        try:
+            _pool.putconn(c)
+        except Exception:
+            pass
 
 
 def put_connection(conn):

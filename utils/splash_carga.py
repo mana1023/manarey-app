@@ -65,12 +65,21 @@ class PantallaCarga(QWidget):
         self._timer.setInterval(16)
         self._timer.timeout.connect(self.update)
         self._anim_salida = None
+        self._anim_entrada = None
 
     # ── interfaz tipo QSplashScreen ───────────────────────────────────────────
     def show(self):
         self._centrar()
+        self.setWindowOpacity(0.0)
         super().show()
         self._timer.start()
+        entrada = QPropertyAnimation(self, b"windowOpacity", self)
+        entrada.setDuration(420)
+        entrada.setStartValue(0.0)
+        entrada.setEndValue(1.0)
+        entrada.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._anim_entrada = entrada
+        entrada.start()
         self.repaint()
 
     def showMessage(self, *_args, **_kwargs):
@@ -93,15 +102,15 @@ class PantallaCarga(QWidget):
         try:
             self._timer.start()
             anim = QPropertyAnimation(self, b"windowOpacity", self)
-            anim.setDuration(220)
-            anim.setStartValue(1.0)
+            anim.setDuration(340)
+            anim.setStartValue(self.windowOpacity())
             anim.setEndValue(0.0)
             anim.setEasingCurve(QEasingCurve.Type.OutCubic)
             anim.finished.connect(self._cerrar)
             self._anim_salida = anim
             anim.start()
             # Red de seguridad: si por algo la animación no corre, igual se cierra.
-            QTimer.singleShot(1200, self._cerrar)
+            QTimer.singleShot(1500, self._cerrar)
         except Exception:
             self._cerrar()
 
@@ -147,9 +156,10 @@ class PantallaCarga(QWidget):
 
         # Resplandor que "respira" detrás del logo
         cx = caja.center().x()
-        respiro = 0.5 + 0.5 * math.sin(t * 2.0)
+        respiro = 0.5 + 0.5 * math.sin(t * 1.1)
+        ent = _suave(t / 0.9)  # 0 → 1 durante la entrada
         glow = QRadialGradient(QPointF(cx, caja.top() + 125), 170)
-        glow.setColorAt(0.0, QColor(230, 184, 0, int(34 + 26 * respiro)))
+        glow.setColorAt(0.0, QColor(230, 184, 0, int((24 + 12 * respiro) * ent)))
         glow.setColorAt(1.0, QColor(230, 184, 0, 0))
         p.save()
         p.setClipPath(fondo)
@@ -158,35 +168,38 @@ class PantallaCarga(QWidget):
 
         # Logo (ya trae el nombre) recortado con esquinas redondeadas, con pulsación leve
         if not self._logo.isNull():
-            lado = 168 * (1.0 + 0.016 * math.sin(t * 2.0))
-            x_l, y_l = cx - lado / 2, caja.top() + 46 + (168 - lado) / 2
+            lado = 168 * (1.0 + 0.006 * math.sin(t * 1.1))
+            x_l = cx - lado / 2
+            # sube unos píxeles mientras aparece
+            y_l = caja.top() + 46 + (168 - lado) / 2 + 10 * (1.0 - ent)
             marco = QPainterPath()
             marco.addRoundedRect(QRectF(x_l, y_l, lado, lado), 26, 26)
             p.save()
+            p.setOpacity(ent)
             p.setClipPath(marco)
             p.drawPixmap(
                 QRectF(x_l, y_l, lado, lado), self._logo, QRectF(self._logo.rect())
             )
             p.restore()
-            p.setPen(QPen(QColor(230, 184, 0, 70), 1.2))
+            p.setPen(QPen(QColor(230, 184, 0, int(70 * ent)), 1.2))
             p.drawPath(marco)
 
         # Barra: una luz dorada que va y viene (sin porcentaje, no promete nada)
-        ancho_barra, alto_barra = 200.0, 4.0
+        ancho_barra, alto_barra = 150.0, 3.0
         bx = cx - ancho_barra / 2
         by = caja.bottom() - 66
         pista = QPainterPath()
         pista.addRoundedRect(QRectF(bx, by, ancho_barra, alto_barra), 2, 2)
-        p.fillPath(pista, QColor(255, 255, 255, 20))
+        p.fillPath(pista, QColor(255, 255, 255, int(16 * ent)))
 
-        ciclo = 1.5
+        ciclo = 2.6
         fase = (t % ciclo) / ciclo
-        fase = fase * fase * (3 - 2 * fase)  # suavizado en los extremos
-        largo = 90.0
+        fase = 0.5 - 0.5 * math.cos(math.pi * fase)  # arranca y frena suave
+        largo = 64.0
         x0 = bx - largo + (ancho_barra + largo) * fase
         luz = QLinearGradient(x0, 0, x0 + largo, 0)
         luz.setColorAt(0.0, QColor(230, 184, 0, 0))
-        luz.setColorAt(0.5, QColor(246, 208, 70, 255))
+        luz.setColorAt(0.5, QColor(240, 200, 60, int(230 * ent)))
         luz.setColorAt(1.0, QColor(230, 184, 0, 0))
         p.save()
         p.setClipPath(pista)
@@ -194,7 +207,7 @@ class PantallaCarga(QWidget):
         p.restore()
 
         # Texto genérico, con un parpadeo suave
-        alfa = int(120 + 70 * (0.5 + 0.5 * math.sin(t * 3.0)))
+        alfa = int((125 + 25 * math.sin(t * 1.6)) * ent)
         p.setPen(QColor(160, 160, 176, alfa))
         p.setFont(QFont("Segoe UI", 10))
         p.drawText(
@@ -203,6 +216,12 @@ class PantallaCarga(QWidget):
             "Un momento...",
         )
         p.end()
+
+
+def _suave(x: float) -> float:
+    """Easing de salida (rápido al principio, se asienta suave). x en 0..1."""
+    x = max(0.0, min(1.0, x))
+    return 1.0 - (1.0 - x) ** 3
 
 
 def crear_pantalla_carga(logo_path: str = "") -> PantallaCarga:

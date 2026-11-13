@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 import app_theme
+from utils import iconos
 
 
 # ── Toggle switch personalizado ────────────────────────────────────────────────
@@ -64,12 +65,13 @@ class ToggleSwitch(QWidget):
         p.drawRoundedRect(0, 0, w, h, radius, radius)
 
         # Icons on track
-        p.setPen(QPen(QColor("white"), 1.5))
-        p.setFont(QFont("Segoe UI", 9))
+        lado = max(12, h - 12)
         if self._checked:
-            p.drawText(6, 0, w // 2 - 4, h, Qt.AlignCenter, "🌙")
+            p.drawPixmap(8, (h - lado) // 2, iconos.pixmap("luna", "#FFFFFF", lado))
         else:
-            p.drawText(w // 2, 0, w // 2 - 4, h, Qt.AlignCenter, "☀️")
+            p.drawPixmap(
+                w - lado - 8, (h - lado) // 2, iconos.pixmap("sol", "#FFFFFF", lado)
+            )
 
         # Handle
         handle_x = w - h + 3 if self._checked else 3
@@ -196,7 +198,7 @@ class SettingsDialog(QDialog):
         root.setSpacing(18)
 
         # ── Título ────────────────────────────────────────────────────────────
-        title = QLabel("⚙️  Configuración")
+        title = iconos.Etiqueta("Configuración", "ajustes")
         title.setFont(QFont("Segoe UI", 16, QFont.Black))
         title.setStyleSheet(f"color: {c_text}; font-size: 16px; font-weight: 900;")
         root.addWidget(title)

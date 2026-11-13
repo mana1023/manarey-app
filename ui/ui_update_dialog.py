@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from utils import iconos
+
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
 
@@ -39,22 +41,23 @@ GREEN_BG = "rgba(76,175,125,0.12)"
 # ─── Botón animado (pulso dorado) ─────────────────────────────────────────────
 
 
-class PulsingButton(QPushButton):
+class PulsingButton(iconos.Boton):
     """Botón con borde que pulsa suavemente en dorado."""
 
-    def __init__(self, text, parent=None):
-        super().__init__(text, parent)
-        self._alpha = 80
+    def __init__(self, text, nombre=None, parent=None):
+        super().__init__(text, nombre, parent=parent)
+        self._alpha = 70
         self._anim_timer = QTimer(self)
         self._anim_timer.timeout.connect(self._pulse_tick)
         self._direction = 1
-        self._anim_timer.start(30)
+        self._anim_timer.start(40)
 
     def _pulse_tick(self):
-        self._alpha += self._direction * 4
-        if self._alpha >= 220:
+        # Pulso lento y tenue (antes era más rápido y marcado)
+        self._alpha += self._direction * 2
+        if self._alpha >= 150:
             self._direction = -1
-        elif self._alpha <= 60:
+        elif self._alpha <= 50:
             self._direction = 1
         self.update()
 
@@ -123,9 +126,10 @@ class UpdateDialog(QDialog):
 
         # ── HEADER ────────────────────────────────────────────────────────────
         header = QFrame()
+        header.setObjectName("udHeader")
         header.setStyleSheet(
             f"""
-            QFrame {{
+            QFrame#udHeader {{
                 background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
                     stop:0 #1E1810, stop:0.6 #2A2018, stop:1 #1A1408);
                 border-bottom: 1px solid {BORDER};
@@ -138,7 +142,7 @@ class UpdateDialog(QDialog):
         h_lay.setSpacing(10)
 
         top_row = QHBoxLayout()
-        icon_lbl = QLabel("⬆️")
+        icon_lbl = iconos.Etiqueta("", "subir")
         icon_lbl.setStyleSheet("font-size: 28px;")
         top_row.addWidget(icon_lbl)
 
@@ -158,9 +162,10 @@ class UpdateDialog(QDialog):
 
         # Pastilla de versiones  v1.0.48 → v1.0.49
         self._version_pill = QFrame()
+        self._version_pill.setObjectName("udPill")
         self._version_pill.setStyleSheet(
             f"""
-            QFrame {{
+            QFrame#udPill {{
                 background: {GOLD_SOFT};
                 border: 1px solid rgba(214,179,106,0.35);
                 border-radius: 10px;
@@ -176,7 +181,7 @@ class UpdateDialog(QDialog):
             f"font-size: 13px; color: {MUTED}; font-weight: 600;"
         )
 
-        arrow = QLabel("→")
+        arrow = iconos.Etiqueta("", "siguiente")
         arrow.setStyleSheet(f"font-size: 16px; color: {GOLD}; font-weight: 900;")
 
         self._lbl_new = QLabel("v?.?.?")
@@ -200,9 +205,10 @@ class UpdateDialog(QDialog):
 
         # Advertencias previas
         pre_frame = QFrame()
+        pre_frame.setObjectName("udPre")
         pre_frame.setStyleSheet(
             f"""
-            QFrame {{
+            QFrame#udPre {{
                 background: rgba(214,179,106,0.07);
                 border: 1px solid rgba(214,179,106,0.18);
                 border-radius: 10px;
@@ -213,7 +219,7 @@ class UpdateDialog(QDialog):
         pre_lay.setContentsMargins(14, 10, 14, 10)
         pre_lay.setSpacing(4)
 
-        pre_title = QLabel("⚠️  Antes de instalar")
+        pre_title = iconos.Etiqueta("Antes de instalar", "alerta", color="#F59E0B")
         pre_title.setStyleSheet(f"font-size: 11px; font-weight: 700; color: {GOLD};")
         pre_lay.addWidget(pre_title)
 
@@ -301,7 +307,7 @@ class UpdateDialog(QDialog):
         self.btn_later.clicked.connect(self._on_cancel)
         btn_row.addWidget(self.btn_later)
 
-        self.btn_install = PulsingButton("⬆️   Instalar ahora")
+        self.btn_install = PulsingButton("Instalar ahora", "subir")
         self.btn_install.setFixedHeight(44)
         self.btn_install.setStyleSheet(
             f"""
@@ -356,13 +362,13 @@ class UpdateDialog(QDialog):
         self.changelog.setPlainText(
             changelog or "Mejoras de rendimiento, estabilidad y correcciones."
         )
-        self.btn_install.setText(f"⬆️   Instalar v{version}")
+        self.btn_install.setText(f"Instalar v{version}")
 
         if mandatory:
             self.btn_later.setEnabled(False)
             self.btn_later.setText("Obligatoria")
             self.changelog.append(
-                "\n\n⚠️ ACTUALIZACIÓN OBLIGATORIA\nDebés instalarla para continuar usando la app."
+                "\n\nACTUALIZACIÓN OBLIGATORIA\nDebés instalarla para continuar usando la app."
             )
 
     def show_progress(self):
@@ -429,7 +435,7 @@ class UpdateProgressDialog(QDialog):
 
         # Header
         row = QHBoxLayout()
-        icon = QLabel("⚙️")
+        icon = iconos.Etiqueta("", "ajustes")
         icon.setStyleSheet("font-size: 26px;")
         row.addWidget(icon)
 

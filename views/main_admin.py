@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 from models import db as db_mod
 from models import problemas_model as pm
 from models import ventas_model as vm
+from utils import iconos
 
 BG = "#0f131a"
 BG_ALT = "#141b26"
@@ -52,16 +53,23 @@ class AdminCard(QFrame):
 
         self.setCursor(Qt.PointingHandCursor)
         self.setMinimumHeight(150)
+        # El estilo va solo a la tarjeta (objectName); antes un "QFrame {...}" también
+        # alcanzaba a los QLabel de adentro (son QFrame) y les dibujaba un recuadro.
+        self.setObjectName("adminCard")
         self.setStyleSheet(
             f"""
-            QFrame {{
+            QFrame#adminCard {{
                 background: {CARD_BG};
                 border: 1px solid {CARD_BORDER};
                 border-radius: 16px;
             }}
-            QFrame:hover {{
+            QFrame#adminCard:hover {{
                 border: 1px solid {color};
                 background: #1b2535;
+            }}
+            QLabel {{
+                border: none;
+                background: transparent;
             }}
         """
         )
@@ -76,8 +84,17 @@ class AdminCard(QFrame):
         layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(8)
 
-        icon_lbl = QLabel(icon)
-        icon_lbl.setStyleSheet(f"font-size: 22px; color: {color};")
+        # Ícono vectorial dentro de una pastilla del color de la tarjeta
+        icon_lbl = QLabel()
+        icon_lbl.setFixedSize(44, 44)
+        icon_lbl.setAlignment(Qt.AlignCenter)
+        _c = QColor(color)
+        _rgb = f"{_c.red()},{_c.green()},{_c.blue()}"
+        icon_lbl.setStyleSheet(
+            f"background: rgba({_rgb},0.14); border-radius: 12px;"
+            f"border: 1px solid rgba({_rgb},0.35);"
+        )
+        icon_lbl.setPixmap(iconos.pixmap(icon, color, 24))
         layout.addWidget(icon_lbl)
 
         self.title_lbl = QLabel(title)
@@ -197,84 +214,84 @@ class AdminWindow(QMainWindow):
 
         cards = [
             (
-                "📦",
+                "paquete",
                 "Gestionar stock",
                 "Inventario, precios, costo y transferencias.",
                 "#22c55e",
                 self.open_stock,
             ),
             (
-                "🧾",
+                "recibo",
                 "Historial de ventas",
                 "Revisa ventas, pagos y devoluciones.",
                 "#f59e0b",
                 self.open_sales_history,
             ),
             (
-                "💰",
+                "dinero",
                 "Retirar dinero",
                 "Efectivo que entró, boleta por boleta, y retiros.",
                 "#4ade80",
                 self.open_cierre_caja,
             ),
             (
-                "👤",
+                "usuario",
                 "Clientes",
                 "CRM: historial de compras por cliente.",
                 "#a78bfa",
                 self.open_clientes,
             ),
             (
-                "🏦",
+                "banco",
                 "Boston Creed",
                 "Seguimiento de operaciones con la financiera.",
                 "#38bdf8",
                 self.open_boston_creed,
             ),
             (
-                "🏭",
+                "fabrica",
                 "Proveedores y Compras",
                 "Gestión de proveedores y órdenes de compra.",
                 "#fb923c",
                 self.open_proveedores,
             ),
             (
-                "📈",
+                "grafico",
                 "Historial de precios",
                 "Auditoría de cambios de precio y costo.",
                 "#f43f5e",
                 self.open_precio_historial,
             ),
             (
-                "🕒",
+                "reloj",
                 "Historial de movimientos",
                 "Auditoría completa de cambios de stock.",
                 "#60a5fa",
                 self.open_history,
             ),
             (
-                "👥",
+                "usuarios",
                 "Gestionar usuarios",
                 "Altas, bajas y roles del sistema.",
                 "#e879f9",
                 self.open_users,
             ),
             (
-                "📣",
+                "megafono",
                 "Mandar actualizaciones",
                 "Envía avisos a todos los locales.",
                 "#94a3b8",
                 self.open_updates,
             ),
             (
-                "💬",
+                "chat",
                 "Mensajes locales",
                 "Inbox de mensajes de locales.",
                 "#facc15",
                 self.open_problemas,
             ),
             (
-                "🔐",
+                "candado",
                 "Configurar retiros",
                 "Contraseña y reglas de retiro.",
                 "#f97316",
@@ -312,7 +329,7 @@ class AdminWindow(QMainWindow):
         row_logout = QHBoxLayout()
         row_logout.addStretch()
 
-        self._update_btn = QPushButton("⬆  Actualizar")
+        self._update_btn = iconos.Boton("Actualizar", "subir")
         self._update_btn.setCursor(Qt.PointingHandCursor)
         self._update_btn.setFixedHeight(34)
         self._update_btn.hide()
@@ -324,7 +341,7 @@ class AdminWindow(QMainWindow):
         self._update_btn.clicked.connect(self._install_app_update)
         row_logout.addWidget(self._update_btn)
 
-        btn_settings = QPushButton("⚙️")
+        btn_settings = iconos.Boton("", "ajustes")
         btn_settings.setCursor(Qt.PointingHandCursor)
         btn_settings.setMinimumSize(40, 40)
         btn_settings.setToolTip("Ajustes de pantalla")
@@ -475,7 +492,7 @@ class AdminWindow(QMainWindow):
                 return
             version = manifest["version"]
             if hasattr(self, "_update_btn"):
-                self._update_btn.setText(f"⬆  Actualizar a v{version}")
+                self._update_btn.setText(f"Actualizar a v{version}")
                 self._update_btn.show()
         except Exception:
             pass

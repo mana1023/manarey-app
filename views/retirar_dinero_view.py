@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 
 from models import cierre_caja_model as ccm
 from models import ventas_model as vm
+from utils import iconos
 
 logger = logging.getLogger(__name__)
 
@@ -206,7 +207,7 @@ class RetirarDineroWindow(QMainWindow):
         row = QHBoxLayout()
         row.setSpacing(12)
         if self.back_command:
-            back = QPushButton("←  Volver")
+            back = iconos.Boton("Volver", "volver")
             back.setCursor(Qt.PointingHandCursor)
             back.setStyleSheet(self._btn(CARD, TEXT))
             back.clicked.connect(self.back_command)
@@ -232,7 +233,7 @@ class RetirarDineroWindow(QMainWindow):
             self._sel_local.currentIndexChanged.connect(self._cambiar_local)
             row.addWidget(self._sel_local)
 
-        refresh = QPushButton("↻  Actualizar")
+        refresh = iconos.Boton("Actualizar", "actualizar")
         refresh.setCursor(Qt.PointingHandCursor)
         refresh.setStyleSheet(self._btn(CARD, TEXT))
         refresh.clicked.connect(self._refresh)
@@ -317,7 +318,7 @@ class RetirarDineroWindow(QMainWindow):
         top.addWidget(self._lbl_conteo)
         lay.addLayout(top)
 
-        self._lbl_aviso = QLabel("")
+        self._lbl_aviso = iconos.Etiqueta("", "alerta")
         self._lbl_aviso.setStyleSheet(f"color:{RED}; font-size:13px; border:none;")
         self._lbl_aviso.setVisible(False)
         lay.addWidget(self._lbl_aviso)
@@ -563,7 +564,7 @@ class RetirarDineroWindow(QMainWindow):
                             "_pago_id": c.get("id"),
                             "numero_venta": c.get("numero_venta"),
                             "fecha": creado or c.get("fecha"),
-                            "cliente": "🚚  Envío — "
+                            "cliente": "Envío — "
                             + ((c.get("cliente_nombre") or "").strip() or "-"),
                             "forma_pago": "Cobró el fletero",
                             "monto": monto,
@@ -588,7 +589,7 @@ class RetirarDineroWindow(QMainWindow):
                             "venta_id": c.get("venta_id"),
                             "numero_venta": c.get("numero_venta"),
                             "fecha": c.get("created_at"),
-                            "cliente": "🚚  Envío — "
+                            "cliente": "Envío — "
                             + ((c.get("cliente_nombre") or "").strip() or "-")
                             + (
                                 f"  (venta de {origen_loc})"
@@ -758,7 +759,7 @@ class RetirarDineroWindow(QMainWindow):
         # ── Aviso de cobros viejos sin retirar (para que no desaparezcan) ──
         if viejos_cant:
             self._lbl_aviso.setText(
-                f"⚠  Hay {viejos_cant} cobro(s) en domicilio anteriores al último "
+                f"Hay {viejos_cant} cobro(s) en domicilio anteriores al último "
                 f"retiro que siguen sin retirar por {_fmt(viejos_monto)}."
             )
             self._lbl_aviso.setVisible(True)
@@ -896,7 +897,7 @@ class RetirarDineroWindow(QMainWindow):
 
     def _marcar_cobro_envio(self, r: int):
         """La plata que cobro el fletero tiene que saltar a la vista."""
-        texto = "🚚  Cobró el fletero"
+        texto = "Cobró el fletero"
         it = self._tabla.item(r, 3)
         if it is not None:
             # Texto invisible SIN emoji (los emoji se pintan a color aunque el
@@ -908,7 +909,7 @@ class RetirarDineroWindow(QMainWindow):
         cl = QHBoxLayout(cont)
         cl.setContentsMargins(6, 0, 0, 0)
         cl.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
-        pill = QLabel(texto)
+        pill = iconos.Etiqueta(texto, "camion")
         pill.setStyleSheet(
             f"background:{GOLD}; color:#171717; border-radius:10px;"
             f" padding:4px 10px; font-size:13px; font-weight:800;"
@@ -1211,7 +1212,7 @@ class RetirarDineroWindow(QMainWindow):
         e_dej.setStyleSheet(self._input_qss(grande=True))
         lay.addWidget(e_dej)
 
-        lbl_cierra = QLabel("")
+        lbl_cierra = iconos.Etiqueta("", "ok")
         lbl_cierra.setStyleSheet("font-size:14px; font-weight:800;")
         lbl_cierra.setWordWrap(True)
         lay.addSpacing(6)
@@ -1220,17 +1221,20 @@ class RetirarDineroWindow(QMainWindow):
         def _revisar():
             dif = total - (_a_numero(e_ret.text()) + _a_numero(e_dej.text()))
             if abs(dif) < 1:
-                lbl_cierra.setText("✔  La cuenta cierra")
+                lbl_cierra.set_icono("ok", GREEN)
+                lbl_cierra.setText("La cuenta cierra")
                 lbl_cierra.setStyleSheet(
                     f"color:{GREEN}; font-size:14px; font-weight:800;"
                 )
             elif dif > 0:
-                lbl_cierra.setText(f"⚠  Faltan {_fmt(dif)}")
+                lbl_cierra.set_icono("alerta", RED)
+                lbl_cierra.setText(f"Faltan {_fmt(dif)}")
                 lbl_cierra.setStyleSheet(
                     f"color:{RED}; font-size:14px; font-weight:800;"
                 )
             else:
-                lbl_cierra.setText(f"⚠  Sobran {_fmt(-dif)}")
+                lbl_cierra.set_icono("alerta", RED)
+                lbl_cierra.setText(f"Sobran {_fmt(-dif)}")
                 lbl_cierra.setStyleSheet(
                     f"color:{RED}; font-size:14px; font-weight:800;"
                 )

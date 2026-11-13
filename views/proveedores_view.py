@@ -28,6 +28,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from utils import iconos
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -139,17 +141,17 @@ class ProveedoresWindow(QMainWindow):
         # Tab 1: Proveedores
         tab_prov = QWidget()
         self._build_proveedores_tab(tab_prov)
-        tabs.addTab(tab_prov, "🏭  Proveedores")
+        tabs.addTab(tab_prov, iconos.icono("fabrica"), "Proveedores")
 
         # Tab 2: Nueva compra
         tab_compra = QWidget()
         self._build_nueva_compra_tab(tab_compra)
-        tabs.addTab(tab_compra, "🛒  Nueva compra")
+        tabs.addTab(tab_compra, iconos.icono("carrito"), "Nueva compra")
 
         # Tab 3: Historial de compras
         tab_hist = QWidget()
         self._build_historial_tab(tab_hist)
-        tabs.addTab(tab_hist, "📋  Historial")
+        tabs.addTab(tab_hist, iconos.icono("lista"), "Historial")
 
         self._root.addWidget(tabs)
         QTimer.singleShot(100, self._load_proveedores)
@@ -157,7 +159,7 @@ class ProveedoresWindow(QMainWindow):
     def _build_header(self):
         row = QHBoxLayout()
         if self.back_command:
-            btn_back = QPushButton("← Volver")
+            btn_back = iconos.Boton("Volver", "volver")
             btn_back.setFixedHeight(34)
             btn_back.setCursor(Qt.PointingHandCursor)
             btn_back.setStyleSheet(
@@ -168,7 +170,7 @@ class ProveedoresWindow(QMainWindow):
             )
             btn_back.clicked.connect(self.back_command)
             row.addWidget(btn_back)
-        title = QLabel("🏭  Proveedores y Compras")
+        title = iconos.Etiqueta("Proveedores y Compras", "fabrica")
         title.setFont(QFont("Segoe UI", 18, QFont.Bold))
         title.setStyleSheet(f"color:{GOLD};")
         row.addWidget(title)
@@ -226,7 +228,11 @@ class ProveedoresWindow(QMainWindow):
                 r, 3, QTableWidgetItem(str(p.get("direccion", "") or ""))
             )
             activo = bool(p.get("activo", True))
-            act_item = QTableWidgetItem("✔ Activo" if activo else "✗ Inactivo")
+            act_item = iconos.item(
+                "Activo" if activo else "Inactivo",
+                "check" if activo else "cerrar",
+                GREEN if activo else RED,
+            )
             act_item.setForeground(QColor(GREEN if activo else RED))
             self._prov_table.setItem(r, 4, act_item)
 
@@ -235,13 +241,13 @@ class ProveedoresWindow(QMainWindow):
             blay = QHBoxLayout(btn_w)
             blay.setContentsMargins(2, 1, 2, 1)
             blay.setSpacing(4)
-            btn_edit = QPushButton("✏")
+            btn_edit = iconos.Boton("", "editar")
             btn_edit.setFixedSize(28, 26)
             btn_edit.setStyleSheet(
                 f"QPushButton{{background:{CARD};color:{GOLD};border:1px solid {BORDER};border-radius:6px;}}"
             )
             btn_edit.clicked.connect(lambda _, p=p: self._on_edit_proveedor(p))
-            btn_toggle = QPushButton("🚫" if activo else "✔")
+            btn_toggle = iconos.Boton("", "prohibido" if activo else "check")
             btn_toggle.setFixedSize(28, 26)
             btn_toggle.setStyleSheet(
                 f"QPushButton{{background:{CARD};color:{MUTED};border:1px solid {BORDER};border-radius:6px;}}"
@@ -399,7 +405,7 @@ class ProveedoresWindow(QMainWindow):
 
         btn_row = QHBoxLayout()
         btn_row.addStretch()
-        btn_guardar = _btn("💾  Registrar compra", GREEN, "#000")
+        btn_guardar = _btn("Registrar compra", GREEN, "#000")
         btn_guardar.clicked.connect(self._on_guardar_compra)
         btn_row.addWidget(btn_guardar)
         lay.addLayout(btn_row)
@@ -445,7 +451,7 @@ class ProveedoresWindow(QMainWindow):
                 r, 2, QTableWidgetItem(_fmt(item["precio_unitario"]))
             )
             idx = r
-            btn_del = QPushButton("✕")
+            btn_del = iconos.Boton("", "cerrar")
             btn_del.setFixedSize(26, 22)
             btn_del.setStyleSheet(
                 f"QPushButton{{background:#3a1a1a;color:{RED};border:none;border-radius:5px;}}"
@@ -502,7 +508,7 @@ class ProveedoresWindow(QMainWindow):
         lay.setContentsMargins(14, 14, 14, 14)
         lay.setSpacing(10)
 
-        btn_refresh = QPushButton("↺ Actualizar")
+        btn_refresh = iconos.Boton("Actualizar", "actualizar")
         btn_refresh.setFixedHeight(30)
         btn_refresh.setFixedWidth(120)
         btn_refresh.setCursor(Qt.PointingHandCursor)
@@ -528,7 +534,7 @@ class ProveedoresWindow(QMainWindow):
         lay.addWidget(self._hist_compras_table)
 
         # Botón confirmar recepción
-        btn_confirmar = _btn("✔ Confirmar recepción seleccionada", GOLD)
+        btn_confirmar = _btn("Confirmar recepción seleccionada", GOLD)
         btn_confirmar.clicked.connect(self._on_confirmar_selected)
         lay.addWidget(btn_confirmar)
 

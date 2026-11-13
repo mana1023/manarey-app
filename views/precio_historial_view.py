@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from utils import iconos
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -106,7 +108,7 @@ class PrecioHistorialWindow(QMainWindow):
     def _build_header(self):
         row = QHBoxLayout()
         if self.back_command:
-            btn_back = QPushButton("← Volver")
+            btn_back = iconos.Boton("Volver", "volver")
             btn_back.setFixedHeight(34)
             btn_back.setCursor(Qt.PointingHandCursor)
             btn_back.setStyleSheet(
@@ -117,7 +119,7 @@ class PrecioHistorialWindow(QMainWindow):
             )
             btn_back.clicked.connect(self.back_command)
             row.addWidget(btn_back)
-        title = QLabel("📈  Historial de cambios de precio")
+        title = iconos.Etiqueta("Historial de cambios de precio", "grafico")
         title.setFont(QFont("Segoe UI", 18, QFont.Bold))
         title.setStyleSheet(f"color:{GOLD};")
         row.addWidget(title)
@@ -139,7 +141,7 @@ class PrecioHistorialWindow(QMainWindow):
         self._search.textChanged.connect(self.load_data)
         row.addWidget(self._search)
 
-        btn_ref = QPushButton("↺")
+        btn_ref = iconos.Boton("", "actualizar")
         btn_ref.setFixedSize(34, 34)
         btn_ref.setCursor(Qt.PointingHandCursor)
         btn_ref.setStyleSheet(

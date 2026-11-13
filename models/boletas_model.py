@@ -1288,7 +1288,7 @@ def generar_boleta_pdf_a4_duplicada(boleta: dict, out_path: str) -> tuple:
             c.line(margin / 2, half_h, page_w - margin / 2, half_h)
             c.setFont("Helvetica", 7)
             c.setFillColor(colors.grey)
-            c.drawString(page_w / 2 - 15, half_h - 3, "✂ Cortar aquí")
+            c.drawString(page_w / 2 - 15, half_h - 3, "Cortar aquí")
             c.showPage()
         else:
             # Dos hojas: Local (página 1), Cliente (página 2)

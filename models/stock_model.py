@@ -2570,16 +2570,44 @@ def sync_combos_for_local(local: str) -> None:
             pass
 
 
-def _marcar_encargos(data: List[dict], local: str) -> List[dict]:
-    """Agrega a cada producto sus encargos abiertos y sube los que ya ingresaron.
-
-    Nunca rompe la carga de stock: ante cualquier error devuelve ``data`` sin cambios.
-    """
+def _cargar_encargos(local: str):
+    """Encargos abiertos por producto ({} si no hay, None si falló). Se corre en paralelo."""
     try:
         from models import encargos_model as em
 
         em.sincronizar_ingresos()
-        encargos = em.get_encargos_por_producto(local)
+        return em.get_encargos_por_producto(local) or {}
+    except Exception:
+        logger.exception("No se pudieron cargar los encargos del stock")
+        return None
+
+
+_EJECUTOR_CONSULTAS = None
+_EJECUTOR_LOCK = threading.Lock()
+
+
+def _ejecutor_consultas():
+    """Hilos compartidos para lanzar en paralelo las consultas independientes del stock."""
+    global _EJECUTOR_CONSULTAS
+    with _EJECUTOR_LOCK:
+        if _EJECUTOR_CONSULTAS is None:
+            from concurrent.futures import ThreadPoolExecutor
+
+            _EJECUTOR_CONSULTAS = ThreadPoolExecutor(
+                max_workers=6, thread_name_prefix="stock-q"
+            )
+        return _EJECUTOR_CONSULTAS
+
+
+def _marcar_encargos(data: List[dict], local: str, encargos=None) -> List[dict]:
+    """Agrega a cada producto sus encargos abiertos y sube los que ya ingresaron.
+
+    Nunca rompe la carga de stock: ante cualquier error devuelve ``data`` sin cambios.
+    ``encargos`` permite pasar el resultado ya consultado (en paralelo).
+    """
+    try:
+        if encargos is None:
+            encargos = _cargar_encargos(local)
         if not encargos:
             return data
         for p in data:
@@ -2627,20 +2655,34 @@ def get_stock_filtered(
             ensure_products_in_all_locals_once()
         except Exception:
             pass
+        # Las consultas que no dependen entre sí (stock, reservas, combos y encargos) se
+        # lanzan a la vez: antes iban una atrás de otra y cada una espera la ida y
+        # vuelta a la base (~0,1-0,25 s), así que sumaban más de 1 segundo.
+        es_local = bool(local) and local not in ("Todos", "Todos los locales")
+        ex = _ejecutor_consultas()
+        f_res = (
+            ex.submit(get_reservas_por_producto, local)
+            if (apply_reservas and es_local)
+            else None
+        )
+        f_combo = ex.submit(_get_combo_definitions, local)
+        f_enc = (
+            ex.submit(_cargar_encargos, local) if (con_encargos and es_local) else None
+        )
         rows = list_by_local(
             local, search, categoria, estado, medida, fabricante, color, codigo
         )
         data = [_row_to_dict(r) for r in rows]
-        # Cachear stock para uso offline
+        # Cachear stock para uso offline (en segundo plano: no hace esperar la carga)
         try:
-            offline_store.cache_stock(local, data)
+            offline_store.cache_stock_async(local, data)
         except Exception:
             pass
         # Obtener reservas una sola vez para reutilizar en stock normal y combos
         reservas = {}
-        if apply_reservas and local and local not in ("Todos", "Todos los locales"):
+        if f_res is not None:
             try:
-                reservas = get_reservas_por_producto(local)
+                reservas = f_res.result()
             except Exception:
                 reservas = {}
             if reservas:
@@ -2659,7 +2701,7 @@ def get_stock_filtered(
                         p["cantidad"] = max(0, qty - res)
         # Calcular stock virtual de combos
         try:
-            combo_defs = _get_combo_definitions(local)
+            combo_defs = f_combo.result()
             if combo_defs:
                 comp_ids = []
                 for items in combo_defs.values():
@@ -2708,8 +2750,8 @@ def get_stock_filtered(
                     combo_row["combo_id"] = combo_id
         except Exception as e:
             logger.error(f"Error calculando combos: {e}")
-        if con_encargos and local and local not in ("Todos", "Todos los locales"):
-            data = _marcar_encargos(data, local)
+        if f_enc is not None:
+            data = _marcar_encargos(data, local, f_enc.result())
         return data
     except Exception as e:
         logger.error(f"Error get_stock_filtered({local}): {e}")
@@ -2839,6 +2881,18 @@ def get_reservas_interlocal(local: Optional[str]) -> List[dict]:
 
 
 def get_reservas_por_producto(local: Optional[str]) -> Dict[int, int]:
+    # Las dos consultas (ventas del local e interlocales) son independientes: la
+    # segunda corre en un hilo aparte mientras se hace la primera.
+    inter: Dict[str, Any] = {}
+
+    def _inter():
+        try:
+            inter["rows"] = _fetch_interlocal_reservas_rows(local, include_envios=True)
+        except Exception as exc:  # se relanza abajo, igual que antes
+            inter["err"] = exc
+
+    hilo_inter = threading.Thread(target=_inter, daemon=True, name="reservas-inter")
+    hilo_inter.start()
     reservas = {}
     for r in _fetch_reservas_rows(local):
         try:
@@ -2850,7 +2904,10 @@ def get_reservas_por_producto(local: Optional[str]) -> Dict[int, int]:
         if pid <= 0 or qty <= 0:
             continue
         reservas[pid] = reservas.get(pid, 0) + qty
-    for r in _fetch_interlocal_reservas_rows(local, include_envios=True):
+    hilo_inter.join()
+    if "err" in inter:
+        raise inter["err"]
+    for r in inter.get("rows") or []:
         try:
             pid = int(r.get("producto_id") or 0)
             qty = int(r.get("cantidad") or 0)

@@ -30,6 +30,8 @@ from models.firestore_db import get_all_locals
 _audit_logger = logging.getLogger("manarey.audit")
 import re
 
+from utils import iconos
+
 # Username validation (same rules as login)
 _USERNAME_RE = re.compile(r"^[\w\s@.+-]{1,150}$")
 
@@ -130,7 +132,7 @@ class UserAdminWindow(QMainWindow):
         v = QVBoxLayout(central)
         head_row = QHBoxLayout()
         if self.back_command:
-            btn_back = QPushButton("← Volver")
+            btn_back = iconos.Boton("Volver", "volver")
             btn_back.setCursor(Qt.PointingHandCursor)
             btn_back.setStyleSheet(
                 "QPushButton{background:#34343a;color:#C9A040;border:1px solid #3e3e44;"
@@ -194,9 +196,9 @@ class UserAdminWindow(QMainWindow):
 
         row = QHBoxLayout()
         btn_add = QPushButton("Añadir")
-        btn_edit = QPushButton("✏️ Editar usuario")
-        btn_delete = QPushButton("🗑️ Eliminar usuario")
-        btn_refresh = QPushButton("🔄 Refrescar")
+        btn_edit = iconos.Boton("Editar usuario", "editar")
+        btn_delete = iconos.Boton("Eliminar usuario", "papelera")
+        btn_refresh = iconos.Boton("Refrescar", "actualizar")
         row.addWidget(btn_add)
         row.addWidget(btn_edit)
         row.addWidget(btn_delete)

@@ -1025,7 +1025,7 @@ def check_for_updates(parent_widget=None, show_ui: bool = True) -> None:
             or "Mejoras de rendimiento, estabilidad y correcciones."
         )
         if not mandatory and days_left > 0:
-            changelog += f"\n\n⏰ Tienes {days_left} día(s) antes de ser obligatoria."
+            changelog += f"\n\nTienes {days_left} día(s) antes de ser obligatoria."
 
         dlg.set_update_info(manifest.get("version"), changelog, mandatory=mandatory)
 
@@ -1055,11 +1055,9 @@ def check_for_updates(parent_widget=None, show_ui: bool = True) -> None:
             notes = manifest.get("notes") or "Hay una actualización disponible."
             msg = f"Versión {manifest.get('version')} disponible.\n{notes}\n\n¿Deseas descargar e instalar ahora?"
             if not mandatory:
-                msg += (
-                    f"\n\n⏰ Si no actualizas en {days_left} día(s), será obligatoria."
-                )
+                msg += f"\n\nSi no actualizas en {days_left} día(s), será obligatoria."
             else:
-                msg += "\n\n⚠️ Esta actualización es obligatoria."
+                msg += "\n\nEsta actualización es obligatoria."
 
             ret = QMessageBox.question(parent_widget, "Actualización disponible", msg)
             if ret != QMessageBox.Yes:

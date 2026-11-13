@@ -212,7 +212,7 @@ class EncargosDialog(QDialog):
             ]
             producto = "  ·  ".join(p for p in partes if p)
             valores = [
-                "✅ Ingresó" if ingreso else "⏳ Pendiente",
+                "Ingresó" if ingreso else "Pendiente",
                 producto,
                 str(int(r.get("cantidad") or 0)),
                 r.get("cliente_nombre") or "",

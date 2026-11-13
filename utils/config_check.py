@@ -51,7 +51,7 @@ def check_config() -> list:
         problems.append("DATABASE_URL está definida pero no parece apuntar a Postgres.")
 
     if problems:
-        print("⚠ Advertencias de configuración:")
+        print("Advertencias de configuración:")
         for p in problems:
             print(" -", p)
 

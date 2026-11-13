@@ -20,6 +20,17 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from utils import iconos
+
+
+def _lista_puntos(items):
+    """Lista con un punto verde (ventaja) o rojo (desventaja) en vez de tildes/emojis."""
+    filas = []
+    for bueno, texto in items:
+        color = "#10B981" if bueno else "#F87171"
+        filas.append(f"<span style='color:{color}'>&#9679;</span>&nbsp; {texto}")
+    return "<br>".join(filas)
+
 
 class DatabaseConfigDialog(QDialog):
     def __init__(self, parent=None):
@@ -39,7 +50,7 @@ class DatabaseConfigDialog(QDialog):
         layout.setContentsMargins(30, 30, 30, 30)
 
         # Título
-        title = QLabel("🗄️ Configuración de Base de Datos")
+        title = iconos.Etiqueta("Configuración de Base de Datos", "base_datos")
         title.setFont(QFont("Segoe UI", 18, QFont.Bold))
         title.setStyleSheet("color: #FFC107; margin-bottom: 10px;")
         layout.addWidget(title)
@@ -57,18 +68,23 @@ class DatabaseConfigDialog(QDialog):
         self.db_group = QButtonGroup(self)
 
         # Opción 1: SQLite Local
-        self.radio_sqlite = QRadioButton("🖥️ Base de Datos Local (SQLite)")
+        self.radio_sqlite = QRadioButton("Base de Datos Local (SQLite)")
         self.radio_sqlite.setFont(QFont("Segoe UI", 12, QFont.Bold))
         self.radio_sqlite.setStyleSheet("color: white; padding: 10px;")
         self.db_group.addButton(self.radio_sqlite, 1)
         layout.addWidget(self.radio_sqlite)
 
         sqlite_info = QLabel(
-            "✓ Cada computadora tiene su propia base de datos\n"
-            "✓ No requiere internet\n"
-            "✓ Velocidad máxima\n"
-            "✗ No se sincroniza entre PCs"
+            _lista_puntos(
+                [
+                    (True, "Cada computadora tiene su propia base de datos"),
+                    (True, "No requiere internet"),
+                    (True, "Velocidad máxima"),
+                    (False, "No se sincroniza entre PCs"),
+                ]
+            )
         )
+        sqlite_info.setTextFormat(Qt.RichText)
         sqlite_info.setStyleSheet(
             "color: #94A3B8; font-size: 11px; margin-left: 30px; margin-bottom: 10px;"
         )
@@ -82,7 +98,7 @@ class DatabaseConfigDialog(QDialog):
 
         # Opción 2: PostgreSQL/Supabase
         self.radio_postgres = QRadioButton(
-            "☁️ Base de Datos en la Nube (PostgreSQL/Supabase)"
+            "Base de Datos en la Nube (PostgreSQL/Supabase)"
         )
         self.radio_postgres.setFont(QFont("Segoe UI", 12, QFont.Bold))
         self.radio_postgres.setStyleSheet("color: white; padding: 10px;")
@@ -90,11 +106,16 @@ class DatabaseConfigDialog(QDialog):
         layout.addWidget(self.radio_postgres)
 
         postgres_info = QLabel(
-            "✓ Sincronización automática entre todas las PCs\n"
-            "✓ Acceso desde cualquier lugar\n"
-            "✓ Backups automáticos\n"
-            "✓ Plan gratuito: 500MB (≈200,000 productos)"
+            _lista_puntos(
+                [
+                    (True, "Sincronización automática entre todas las PCs"),
+                    (True, "Acceso desde cualquier lugar"),
+                    (True, "Backups automáticos"),
+                    (True, "Plan gratuito: 500MB (≈200,000 productos)"),
+                ]
+            )
         )
+        postgres_info.setTextFormat(Qt.RichText)
         postgres_info.setStyleSheet(
             "color: #94A3B8; font-size: 11px; margin-left: 30px; margin-bottom: 10px;"
         )
@@ -146,7 +167,7 @@ class DatabaseConfigDialog(QDialog):
         )
         instructions.setHtml(
             """
-        <b style="color: #FFC107;">📝 Cómo obtener la URL de Supabase (GRATIS):</b><br><br>
+        <b style="color: #FFC107;">Cómo obtener la URL de Supabase (GRATIS):</b><br><br>
         <b>1.</b> Entrá a <a href="https://supabase.com" style="color: #60A5FA;">https://supabase.com</a> y creá una cuenta (gratis)<br>
         <b>2.</b> Hacé clic en "New Project" (Nuevo Proyecto)<br>
         <b>3.</b> Elegí un nombre, contraseña y región (usa "South America" si está disponible)<br>
@@ -154,7 +175,7 @@ class DatabaseConfigDialog(QDialog):
         <b>5.</b> Andá a <b>Settings → Database → Connection String → URI</b><br>
         <b>6.</b> Copiá la URL completa (postgresql://postgres.xxxxx...)<br>
         <b>7.</b> Pegala arriba y hacé clic en Guardar<br><br>
-        <b style="color: #10B981;">✓ Listo! Todas las PCs con esta URL compartirán la misma base de datos</b>
+        <b style="color: #10B981;">Listo! Todas las PCs con esta URL compartirán la misma base de datos</b>
         """
         )
         layout.addWidget(instructions)
@@ -167,7 +188,7 @@ class DatabaseConfigDialog(QDialog):
         buttons = QHBoxLayout()
         buttons.addStretch()
 
-        test_btn = QPushButton("🔌 Probar Conexión")
+        test_btn = iconos.Boton("Probar Conexión", "enchufe")
         test_btn.setStyleSheet(
             """
             QPushButton {
@@ -191,7 +212,7 @@ class DatabaseConfigDialog(QDialog):
         test_btn.clicked.connect(self.test_connection)
         buttons.addWidget(test_btn)
 
-        save_btn = QPushButton("💾 Guardar y Continuar")
+        save_btn = iconos.Boton("Guardar y Continuar", "guardar")
         save_btn.setStyleSheet(
             """
             QPushButton {
@@ -286,14 +307,14 @@ class DatabaseConfigDialog(QDialog):
             conn.close()
             QMessageBox.information(
                 self,
-                "✅ Conexión Exitosa",
+                "Conexión Exitosa",
                 "La conexión a PostgreSQL funciona correctamente!\n\n"
                 "Podés guardar y continuar.",
             )
         except ImportError:
             QMessageBox.warning(
                 self,
-                "⚠️ Falta Dependencia",
+                "Falta Dependencia",
                 "Necesitás instalar psycopg2-binary para usar PostgreSQL.\n\n"
                 "Ejecutá en terminal:\n"
                 "pip install psycopg2-binary",
@@ -301,7 +322,7 @@ class DatabaseConfigDialog(QDialog):
         except Exception as e:
             QMessageBox.critical(
                 self,
-                "❌ Error de Conexión",
+                "Error de Conexión",
                 f"No se pudo conectar a PostgreSQL:\n\n{str(e)}\n\n"
                 "Verificá que la URL sea correcta.",
             )
@@ -330,7 +351,7 @@ class DatabaseConfigDialog(QDialog):
             # Advertencia de migración
             reply = QMessageBox.question(
                 self,
-                "⚠️ Migración de Datos",
+                "Migración de Datos",
                 "Si ya tenés datos en SQLite local, necesitarás migrarlos.\n\n"
                 "¿Querés continuar con PostgreSQL?\n\n"
                 "(Se creará una guía de migración después)",
@@ -355,7 +376,7 @@ class DatabaseConfigDialog(QDialog):
 
             QMessageBox.information(
                 self,
-                "✅ Guardado",
+                "Guardado",
                 "Configuración guardada correctamente.\n\n"
                 "Reiniciá la aplicación para aplicar los cambios.",
             )

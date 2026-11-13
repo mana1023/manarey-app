@@ -3,6 +3,7 @@ import logging
 import os
 import socket
 import sqlite3
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -14,10 +15,18 @@ from models import db
 logger = logging.getLogger(__name__)
 
 
+_APPDATA_DIR_CACHE = None
+
+
 def _appdata_dir() -> Path:
+    # Se calcula una sola vez (antes hacía mkdir en cada consulta: ~0,1 s cada una)
+    global _APPDATA_DIR_CACHE
+    if _APPDATA_DIR_CACHE is not None:
+        return _APPDATA_DIR_CACHE
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     p = Path(base) / "Manarey"
     p.mkdir(parents=True, exist_ok=True)
+    _APPDATA_DIR_CACHE = p
     return p
 
 
@@ -38,7 +47,14 @@ def _conn() -> sqlite3.Connection:
     return conn
 
 
+_INIT_HECHO = False
+
+
 def init_db() -> None:
+    # El esquema se crea una vez por ejecución (se llamaba en cada lectura/escritura)
+    global _INIT_HECHO
+    if _INIT_HECHO and _db_path().exists():
+        return
     conn = _conn()
     try:
         cur = conn.cursor()
@@ -85,6 +101,7 @@ def init_db() -> None:
             """
         )
         conn.commit()
+        _INIT_HECHO = True
     finally:
         conn.close()
 
@@ -154,6 +171,25 @@ def is_offline_exception(exc: Exception) -> bool:
         "too many connections",
     )
     return any(p in msg for p in patterns)
+
+
+_CACHE_LOCK = threading.Lock()
+
+
+def cache_stock_async(local: str, data: List[dict]) -> None:
+    """Guarda el caché local sin hacer esperar a quien pidió el stock."""
+    if not local or not data:
+        return
+    copia = [dict(p) for p in data]
+
+    def _tarea():
+        try:
+            with _CACHE_LOCK:
+                cache_stock(local, copia)
+        except Exception as e:  # pragma: no cover - solo log
+            logger.error("cache_stock_async failed: %s", e)
+
+    threading.Thread(target=_tarea, daemon=True, name="stock-cache").start()
 
 
 def cache_stock(local: str, data: List[dict]) -> None:

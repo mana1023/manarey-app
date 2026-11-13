@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from utils import iconos
+
 try:
     import app_theme as _at
 
@@ -136,7 +138,7 @@ class CierreCajaWindow(QMainWindow):
     def _build_header(self):
         row = QHBoxLayout()
         if self.back_command:
-            btn_back = QPushButton("← Volver")
+            btn_back = iconos.Boton("Volver", "volver")
             btn_back.setFixedHeight(34)
             btn_back.setCursor(Qt.PointingHandCursor)
             btn_back.setStyleSheet(
@@ -146,7 +148,7 @@ class CierreCajaWindow(QMainWindow):
             )
             btn_back.clicked.connect(self.back_command)
             row.addWidget(btn_back)
-        title = QLabel(f"💰  Cierre de caja — {self.local}")
+        title = iconos.Etiqueta(f"Cierre de caja — {self.local}", "dinero")
         title.setFont(QFont("Segoe UI", 18, QFont.Bold))
         title.setStyleSheet(f"color:{GOLD};")
         row.addWidget(title)
@@ -264,7 +266,7 @@ class CierreCajaWindow(QMainWindow):
         self._notas_input.setPlaceholderText("Observaciones del turno…")
         lay.addWidget(self._notas_input)
 
-        btn_cerrar = QPushButton("✔  Cerrar turno")
+        btn_cerrar = iconos.Boton("Cerrar turno", "check")
         btn_cerrar.setFixedHeight(42)
         btn_cerrar.setCursor(Qt.PointingHandCursor)
         btn_cerrar.setFont(QFont("Segoe UI", 12, QFont.Bold))
@@ -359,7 +361,7 @@ class CierreCajaWindow(QMainWindow):
                 r, 2, QTableWidgetItem(str(g.get("usuario", "")))
             )
             gid = g.get("id")
-            btn = QPushButton("✕")
+            btn = iconos.Boton("", "cerrar")
             btn.setFixedSize(28, 24)
             btn.setStyleSheet(
                 f"QPushButton{{background:#3a1a1a;color:{RED};border:none;border-radius:6px;}}"
@@ -473,7 +475,7 @@ class CierreCajaWindow(QMainWindow):
         esperado = ini + efect - total_g
         dif = real - esperado
         sign = "+" if dif >= 0 else ""
-        estado_txt = "SOBRANTE ✔" if dif >= 0 else "FALTANTE ✘"
+        estado_txt = "SOBRANTE" if dif >= 0 else "FALTANTE"
 
         confirm = QMessageBox.question(
             self,

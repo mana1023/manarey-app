@@ -5,6 +5,8 @@ from datetime import datetime
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QColor, QFont
 
+from utils import iconos
+
 try:
     import app_theme as _theme
 
@@ -144,7 +146,7 @@ class ProblemasWindow(QMainWindow):
         header = QHBoxLayout()
         header.setSpacing(14)
         if self.back_command:
-            back_btn = QPushButton("← Volver")
+            back_btn = iconos.Boton("Volver", "volver")
             back_btn.setCursor(Qt.PointingHandCursor)
             back_btn.setStyleSheet(
                 "QPushButton{background:#34343a;color:#C9A040;border:1px solid #3e3e44;"

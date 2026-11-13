@@ -13,6 +13,8 @@ import shiboken6
 from PySide6.QtCore import QAbstractTableModel, QByteArray, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication
 
+from utils import iconos
+
 try:
     import app_theme as _theme
 
@@ -1276,7 +1278,7 @@ class ProductSelectionDialog(QDialog):
         pg_bar = QHBoxLayout()
         pg_bar.setSpacing(8)
 
-        self._prev_btn = QPushButton("← Anterior")
+        self._prev_btn = iconos.Boton("Anterior", "volver")
         self._prev_btn.setFixedHeight(34)
         self._prev_btn.setMinimumWidth(100)
         self._prev_btn.clicked.connect(self._prev_page)
@@ -1289,7 +1291,7 @@ class ProductSelectionDialog(QDialog):
         )
         pg_bar.addWidget(self._page_label, 1)
 
-        self._next_btn = QPushButton("Siguiente →")
+        self._next_btn = iconos.Boton("Siguiente", "siguiente", derecha=True)
         self._next_btn.setFixedHeight(34)
         self._next_btn.setMinimumWidth(100)
         self._next_btn.clicked.connect(self._next_page)
@@ -1314,7 +1316,7 @@ class ProductSelectionDialog(QDialog):
         )
         btn_bar.addWidget(cancel_btn)
 
-        self.accept_btn = QPushButton("✔  Aceptar selección")
+        self.accept_btn = iconos.Boton("Aceptar selección", "check")
         self.accept_btn.setMinimumHeight(42)
         self.accept_btn.setMinimumWidth(180)
         self.accept_btn.clicked.connect(self.accept_selection)
@@ -2087,7 +2089,7 @@ class BoletaView(QMainWindow):
 
         header = QHBoxLayout()
         header.setSpacing(14)
-        self.back_btn = QPushButton("← Volver")
+        self.back_btn = iconos.Boton("Volver", "volver")
         self.back_btn.setCursor(Qt.PointingHandCursor)
         try:
             import app_theme as _at_bk
@@ -3355,7 +3357,7 @@ class BoletaView(QMainWindow):
             QMessageBox.information(
                 self,
                 "Boleta — Modo Offline",
-                "✓ Venta guardada localmente.\n\n"
+                "Venta guardada localmente.\n\n"
                 "Se sincronizará automáticamente con la base de datos\n"
                 "cuando se recupere la conexión a internet.\n\n"
                 "El PDF se generará una vez sincronizada.",
@@ -3429,8 +3431,8 @@ class BoletaView(QMainWindow):
         row_idx = 0
         for row in rows:
             if row["type"] == "empty":
-                empty_item = QTableWidgetItem(
-                    "📭 Sin productos agregados. Haz clic en 'Agregar productos'"
+                empty_item = iconos.item(
+                    "Sin productos agregados. Haz clic en 'Agregar productos'", "sobre"
                 )
                 empty_item.setFlags(Qt.ItemIsEnabled)
                 empty_item.setBackground(QColor("#2c2c31"))
@@ -3466,7 +3468,9 @@ class BoletaView(QMainWindow):
             name = f"{nombre}\n{extra}" if extra else nombre
             enc = int(it.get("cantidad_encargada") or 0)
             if enc > 0:
-                name = f"{name}\n⏳ ENCARGADO: {enc} un. sin stock (pendiente de mercadería)"
+                name = (
+                    f"{name}\nENCARGADO: {enc} un. sin stock (pendiente de mercadería)"
+                )
 
             qty = int(it.get("cantidad") or 0)
             precio = int(it.get("precio_unitario") or 0)

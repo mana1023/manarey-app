@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from utils import iconos
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -118,7 +120,7 @@ class BostonCreedWindow(QMainWindow):
     def _build_header(self):
         row = QHBoxLayout()
         if self.back_command:
-            btn_back = QPushButton("← Volver")
+            btn_back = iconos.Boton("Volver", "volver")
             btn_back.setFixedHeight(34)
             btn_back.setCursor(Qt.PointingHandCursor)
             btn_back.setStyleSheet(
@@ -130,7 +132,7 @@ class BostonCreedWindow(QMainWindow):
             btn_back.clicked.connect(self.back_command)
             row.addWidget(btn_back)
 
-        title = QLabel("🏦  Financiera Boston Creed")
+        title = iconos.Etiqueta("Financiera Boston Creed", "banco")
         title.setFont(QFont("Segoe UI", 18, QFont.Bold))
         title.setStyleSheet(f"color:{GOLD};")
         row.addWidget(title)
@@ -206,7 +208,7 @@ class BostonCreedWindow(QMainWindow):
         self._filter_estado.currentIndexChanged.connect(self.load_data)
         row.addWidget(self._filter_estado)
         row.addStretch()
-        btn_refresh = QPushButton("↺ Actualizar")
+        btn_refresh = iconos.Boton("Actualizar", "actualizar")
         btn_refresh.setFixedHeight(32)
         btn_refresh.setCursor(Qt.PointingHandCursor)
         btn_refresh.setStyleSheet(_btn_style(CARD, GOLD))
@@ -228,8 +230,11 @@ class BostonCreedWindow(QMainWindow):
                 "Vence",
                 "Estado",
                 "Acciones",
-                "⚠",
+                "",
             ]
+        )
+        self._table.horizontalHeaderItem(self._table.columnCount() - 1).setIcon(
+            iconos.icono("alerta", iconos.ALERTA, 16)
         )
         self._table.verticalHeader().setVisible(False)
         self._table.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -340,7 +345,7 @@ class BostonCreedWindow(QMainWindow):
             self._table.setCellWidget(r, 7, btn_w)
 
             vencida = op.get("vencida", False)
-            alerta = QTableWidgetItem("⚠ VENCIDA" if vencida else "")
+            alerta = QTableWidgetItem("VENCIDA" if vencida else "")
             alerta.setForeground(QColor(RED) if vencida else QColor(MUTED))
             self._table.setItem(r, 8, alerta)
 

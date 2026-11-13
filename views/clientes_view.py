@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from utils import iconos
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -121,7 +123,7 @@ class ClientesWindow(QMainWindow):
     def _build_header(self):
         row = QHBoxLayout()
         if self.back_command:
-            btn_back = QPushButton("← Volver")
+            btn_back = iconos.Boton("Volver", "volver")
             btn_back.setFixedHeight(34)
             btn_back.setCursor(Qt.PointingHandCursor)
             btn_back.setStyleSheet(
@@ -132,7 +134,7 @@ class ClientesWindow(QMainWindow):
             )
             btn_back.clicked.connect(self.back_command)
             row.addWidget(btn_back)
-        title = QLabel("👥  Clientes")
+        title = iconos.Etiqueta("Clientes", "usuarios")
         title.setFont(QFont("Segoe UI", 18, QFont.Bold))
         title.setStyleSheet(f"color:{GOLD};")
         row.addWidget(title)
@@ -197,7 +199,7 @@ class ClientesWindow(QMainWindow):
         self._detail_name.setStyleSheet(f"color:{GOLD};")
         hdr_row.addWidget(self._detail_name)
         hdr_row.addStretch()
-        btn_edit = _btn("✏ Editar", CARD, GOLD)
+        btn_edit = _btn("Editar", CARD, GOLD)
         btn_edit.clicked.connect(self._on_edit_cliente)
         hdr_row.addWidget(btn_edit)
         lay.addLayout(hdr_row)
