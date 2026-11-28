@@ -186,7 +186,12 @@ if (Test-Path $internalDir) {
         $deltaChecksum = (Get-FileHash -Algorithm SHA256 -Path $deltaZipPath).Hash.ToLower()
         "$deltaChecksum  delta.zip" | Out-File $deltaChecksumFile -Encoding ascii -NoNewline
         Write-Ok "delta.zip: $addedFiles archivos, $deltaSizeMB MB (SHA256: $deltaChecksum)"
-        $deltaOk = $true
+        # NO se sube: PyInstaller carga views/models/utils/version desde el .exe
+        # (PYZ) y no desde los .py sueltos de _internal, así que el parche no
+        # cambia nada y la PC sigue con el código viejo (probado 28/11/2026).
+        # Hasta que se saquen esos módulos del PYZ, solo instalador completo.
+        $deltaOk = $false
+        Write-Warn "delta.zip NO se publica (no tendría efecto); se usa el instalador completo"
     } else {
         Write-Warn "No se encontraron archivos de código en $internalDir — se omite delta.zip"
         if (Test-Path $deltaZipPath) { Remove-Item $deltaZipPath -Force }
