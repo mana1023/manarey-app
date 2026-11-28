@@ -2754,6 +2754,33 @@ QPushButton:disabled { background: rgba(34,197,94,0.05); color: #6c6c7a; border-
         self.excel_btn = excel_btn
         local_row.addWidget(self.excel_btn)
 
+        carteles_btn = iconos.Boton("Carteles", "impresora")
+        carteles_btn.setToolTip(
+            "Carteles de precios para imprimir (los productos seleccionados "
+            "en la tabla ya aparecen marcados)"
+        )
+        carteles_btn.setStyleSheet(
+            """QPushButton {
+    background: rgba(201,160,64,0.16);
+    color: #E9C46A;
+    border: 1px solid rgba(201,160,64,0.60);
+    border-radius: 10px;
+    padding: 4px 12px;
+    font-weight: 700;
+    font-size: 12px;
+}
+QPushButton:hover { background: rgba(201,160,64,0.30); }
+QPushButton:pressed { background: rgba(201,160,64,0.42); }
+        """
+        )
+        carteles_btn.clicked.connect(self.abrir_carteles)
+        try:
+            carteles_btn.setMinimumSize(scale(80), scale(26))
+        except Exception:
+            carteles_btn.setMinimumSize(80, 26)
+        self.carteles_btn = carteles_btn
+        local_row.addWidget(self.carteles_btn)
+
         self.edit_btn = iconos.Boton("Editar", "editar")
         self.edit_btn.setToolTip("Desbloquear edición de stock")
         try:
@@ -6086,6 +6113,33 @@ QPushButton:disabled { background: rgba(245,158,11,0.05); color: #6c6c7a; border
         except Exception:
             pass
 
+    def abrir_carteles(self):
+        """Abre la ventana de carteles de precios."""
+        try:
+            from views.carteles_dialog import CartelesDialog
+
+            ids = []
+            try:
+                for row in sorted(set(i.row() for i in self.table.selectedIndexes())):
+                    it = self.table.item(row, 0)
+                    pid = it.data(Qt.ItemDataRole.UserRole) if it else None
+                    if pid:
+                        ids.append(int(pid))
+            except Exception:
+                ids = []
+            local = self.local
+            try:
+                elegido = self._clean_local_label(self.ver_stock_combo.currentText())
+                if elegido and elegido not in ("Todos", "Todos los locales"):
+                    local = elegido
+            except Exception:
+                pass
+            dlg = CartelesDialog(local, self, ids_preseleccionados=ids)
+            dlg.exec()
+        except Exception as exc:
+            logger.exception("No se pudo abrir carteles")
+            QMessageBox.warning(self, "Carteles", f"No se pudo abrir carteles: {exc}")
+
     def _on_drag_select_price_change(self, selected_rows):
         """Muestra diálogo para sumar un monto al precio de los productos seleccionados por drag."""
         try:
@@ -7518,7 +7572,9 @@ QPushButton:disabled { background: rgba(245,158,11,0.05); color: #6c6c7a; border
         dialog = QDialog(self)
         dialog.setWindowTitle("Editar Precio")
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel(f"Precio actual: ${current_price:,.0f}"))
+        layout.addWidget(
+            QLabel(f"Precio actual: ${current_price:,.0f}".replace(",", "."))
+        )
         layout.addWidget(QLabel("Nuevo precio (ej: 25000, +20%, -500):"))
 
         price_input = QLineEdit(dialog)
@@ -7530,6 +7586,69 @@ QPushButton:disabled { background: rgba(245,158,11,0.05); color: #6c6c7a; border
             note = QLabel("(Este cambio se aplicará a todos los locales)")
             note.setStyleSheet("font-size:10px; color:#888888;")
             layout.addWidget(note)
+
+        # --- Descuento contado (efectivo, QR / transferencia, débito) ---
+        from models import descuento_contado as _dc
+
+        try:
+            _flag = _dc.get_flags([product_id]).get(int(product_id), (0.0, 0.0))
+        except Exception:
+            _flag = (0.0, 0.0)
+        _monto_fijo = float(_flag[1] or 0)
+        desc_box = QFrame(dialog)
+        desc_box.setStyleSheet(
+            "QFrame{border:1px solid rgba(201,160,64,0.55);border-radius:10px;}"
+            "QLabel,QCheckBox{border:none;}"
+        )
+        desc_lay = QVBoxLayout(desc_box)
+        desc_lay.setContentsMargins(12, 10, 12, 10)
+        desc_lay.setSpacing(4)
+        desc_cb = QCheckBox(
+            f"Descuento contado: -${int(_monto_fijo):,}".replace(",", ".")
+            if _monto_fijo > 0
+            else "Lleva 10% de descuento en contado",
+            desc_box,
+        )
+        desc_cb.setChecked(_flag[0] > 0 or _monto_fijo > 0)
+        desc_cb.setStyleSheet("font-weight:700; font-size:14px;")
+        desc_lay.addWidget(desc_cb)
+        desc_ayuda = QLabel("Efectivo, QR / transferencia o débito.", desc_box)
+        desc_ayuda.setStyleSheet("color:#9ca3af; font-size:12px;")
+        desc_lay.addWidget(desc_ayuda)
+        contado_label = QLabel("", desc_box)
+        desc_lay.addWidget(contado_label)
+        layout.addWidget(desc_box)
+
+        def _precio_en_edicion() -> int:
+            txt = price_input.text().strip()
+            if not txt:
+                return current_price
+            try:
+                return int(sm._compute_new_price_from_str(current_price, txt))
+            except Exception:
+                return current_price
+
+        def update_contado():
+            if not desc_cb.isChecked():
+                contado_label.setText("Sin descuento: en contado se cobra lo mismo.")
+                contado_label.setStyleSheet("color:#9ca3af; font-size:12px;")
+                return
+            precio = _precio_en_edicion()
+            desc = _dc.calcular_descuento(
+                [{"cantidad": 1, "precio_unitario": precio,
+                  "desc_contado_pct": 0 if _monto_fijo > 0 else _dc.PCT_POR_DEFECTO,
+                  "desc_contado_monto": _monto_fijo}]  # fmt: skip
+            )
+            contado_label.setStyleSheet(
+                "color:#f87171; font-weight:800; font-size:15px;"
+            )
+            contado_label.setText(
+                f"En contado: ${precio - desc:,.0f}   (tarjeta ${precio:,.0f})".replace(
+                    ",", "."
+                )
+            )
+
+        desc_cb.toggled.connect(lambda *_: update_contado())
 
         def _is_allowed(txt: str) -> bool:
             return bool(re.fullmatch(r"[0-9+\\-\\.\\s%]+", txt.strip()))
@@ -7576,8 +7695,10 @@ QPushButton:disabled { background: rgba(245,158,11,0.05); color: #6c6c7a; border
                     min(cursor + (len(formatted) - len(text)), len(formatted))
                 )
             update_preview()
+            update_contado()
 
         price_input.textChanged.connect(on_price_changed)
+        update_contado()
 
         buttons = QHBoxLayout()
         save_btn = QPushButton("Aplicar")
@@ -7586,9 +7707,35 @@ QPushButton:disabled { background: rgba(245,158,11,0.05); color: #6c6c7a; border
         buttons.addWidget(cancel_btn)
         layout.addLayout(buttons)
 
+        _flag_inicial = desc_cb.isChecked()
+
+        def _guardar_marca() -> bool:
+            """Guarda el tilde de descuento contado si cambió. True si lo cambió."""
+            if desc_cb.isChecked() == _flag_inicial:
+                return False
+            try:
+                n = _dc.set_marca(product_id, desc_cb.isChecked(), monto=_monto_fijo)
+                estado = "activado" if desc_cb.isChecked() else "quitado"
+                self._show_toast(
+                    f"Descuento contado {estado} ({n} fichas, todos los locales)",
+                    tipo="ok",
+                )
+                return True
+            except Exception as e:
+                self._show_toast(
+                    f"No se pudo guardar el descuento: {e}",
+                    persistent=True,
+                    tipo="error",
+                )
+                return False
+
         def on_save_price():
             txt = price_input.text().strip()
             if not txt:
+                # Solo se cambió el tilde de descuento, sin tocar el precio
+                if _guardar_marca():
+                    dialog.accept()
+                    return
                 self._show_toast("Ingresa un precio", persistent=True, tipo="error")
                 return
             if not _is_allowed(txt):
@@ -7603,6 +7750,7 @@ QPushButton:disabled { background: rgba(245,158,11,0.05); color: #6c6c7a; border
                         "Precio debe ser mayor a 0", persistent=True, tipo="error"
                     )
                     return
+                _guardar_marca()
                 old_value = product.get("precio_venta")
                 if ids_by_local:
                     ok_any = False

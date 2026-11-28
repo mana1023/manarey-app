@@ -89,6 +89,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from models import descuento_contado as dc
 from models import encargos_model as em
 from models import offline_store
 from models import stock_model as sm
@@ -199,8 +200,7 @@ class CheckoutDialog(QDialog):
 
     PAYMENT_METHODS = [
         "Efectivo",
-        "QR",
-        "Transferencia",
+        "QR / Transferencia",
         "Tarjeta de debito",
         "Tarjeta de credito",
         "Financiera Boston Creed",
@@ -735,6 +735,13 @@ class ProductLoadWorker(QThread):
                 logger.exception(
                     "No se pudo descontar encargos de la cantidad disponible"
                 )
+
+            # Qué productos llevan descuento por pago contado (10% / monto fijo).
+            try:
+                if products:
+                    dc.aplicar_flags(products)
+            except Exception:
+                logger.exception("No se pudo leer el descuento contado")
 
             # ── Fallback: caché offline ───────────────────────────────────────
             if not products:
@@ -1861,6 +1868,7 @@ class ProductSelectionDialog(QDialog):
                 and self._puede_encargarse(product)
             ):
                 encargada = qty - stock_now
+            flags_src = fresh if fresh is not None else product
             items.append(
                 {
                     "producto_id": pid,
@@ -1881,6 +1889,14 @@ class ProductSelectionDialog(QDialog):
                     if int(product.get("is_combo") or 0)
                     else None,
                     "combo_items": product.get("combo_items") or [],
+                    "desc_contado_pct": float(flags_src.get("desc_contado_pct") or 0),
+                    "desc_contado_monto": float(
+                        flags_src.get("desc_contado_monto") or 0
+                    ),
+                    "precio_juego": float(flags_src.get("precio_juego") or 0),
+                    "precio_juego_contado": float(
+                        flags_src.get("precio_juego_contado") or 0
+                    ),
                 }
             )
         self.selected_items = items
@@ -2799,6 +2815,24 @@ class BoletaView(QMainWindow):
         self.descuento_input.textChanged.connect(self._on_descuento_text_changed)
         desc_row.addWidget(self.descuento_input)
         card.layout().addWidget(self.desc_row_widget)
+        # Descuento automático por pago contado (efectivo, QR / transferencia,
+        # débito) en los productos marcados. Arranca tildado; el vendedor
+        # puede destildarlo si no corresponde.
+        self.desc_contado_cb = QCheckBox("Descuento contado: $0")
+        self.desc_contado_cb.setChecked(True)
+        self.desc_contado_cb.setCursor(Qt.PointingHandCursor)
+        self.desc_contado_cb.setStyleSheet("QCheckBox{color:#86efac;font-weight:800;}")
+        self.desc_contado_cb.setToolTip(
+            "10% en los productos marcados al pagar en efectivo, "
+            "QR / transferencia o débito.\nDestildá si no corresponde."
+        )
+        self.desc_contado_cb.toggled.connect(self._on_values_changed)
+        self.desc_contado_cb.setVisible(False)
+        card.layout().addWidget(self.desc_contado_cb)
+        self.desc_juego_label = QLabel("")
+        self.desc_juego_label.setStyleSheet("color:#86efac;font-weight:800;")
+        self.desc_juego_label.setVisible(False)
+        card.layout().addWidget(self.desc_juego_label)
         self.subtotal_label = QLabel("Subtotal: $0")
         self.descuento_label = QLabel("Descuento: $0")
         self.interes_total_label = QLabel("Interes: $0")
@@ -3229,13 +3263,84 @@ class BoletaView(QMainWindow):
                 pass
         return int(subtotal)
 
-    def _calc_descuento(self, subtotal: int) -> int:
+    def _metodos_seleccionados(self) -> list:
+        """Métodos de pago elegidos ahora (1, 2 o 3 si es pago dividido)."""
+        if not hasattr(self, "method1_cb"):
+            return []
+        metodos = [self.method1_cb.currentText().strip()]
+        if (
+            hasattr(self, "split_cb")
+            and self.split_cb.isChecked()
+            and self.pago_completo_cb.isChecked()
+        ):
+            metodos.append(self.method2_cb.currentText().strip())
+            if (
+                hasattr(self, "split_three_methods_cb")
+                and self.split_three_methods_cb.isChecked()
+            ):
+                metodos.append(self.method3_cb.currentText().strip())
+        return metodos
+
+    def _desc_contado_posible(self) -> int:
+        """Descuento contado que corresponde (antes de mirar el tilde)."""
+        if getattr(self, "_credito_personal_mode", False):
+            return 0
+        metodos = self._metodos_seleccionados()
+        if len(metodos) <= 1:
+            if not dc.todos_contado(metodos):
+                return 0
+            return dc.calcular_descuento(self.cart_items or [])
+        # Pago dividido: el descuento es solo para los productos que cubre
+        # la parte que se paga en contado.
+        montos = [int(self._get_amount1_value() or 0)]
+        if len(metodos) == 3:
+            montos.append(int(self._get_amount2_value() or 0))
+        base = self._calc_subtotal() - dc.descuento_juego(self.cart_items or [])
+        return dc.descuento_por_pagos(self.cart_items or [], base, metodos, montos)
+
+    def _calc_desc_contado(self) -> int:
+        if not hasattr(self, "desc_contado_cb") or not self.desc_contado_cb.isChecked():
+            return 0
+        return self._desc_contado_posible()
+
+    def _desglose_descuento(self, subtotal: int) -> dict:
+        """Descuentos en orden: juego de 6, contado, el del vendedor y redondeo.
+
+        El porcentaje manual se aplica sobre lo que queda después de los
+        anteriores; el redondeo baja el total a la centena.
+        """
+        subtotal = int(subtotal)
+        juego = min(dc.descuento_juego(self.cart_items or []), subtotal)
+        contado = min(int(self._calc_desc_contado()), subtotal - juego)
+        resto = subtotal - juego - contado
         tipo, val = self._get_descuento_info()
+        manual = 0
         if tipo == "porcentaje" and val > 0:
-            return int(subtotal * (val / 100.0))
-        if tipo == "monto" and val > 0:
-            return min(val, subtotal)
-        return 0
+            manual = int(resto * (val / 100.0))
+        elif tipo == "monto" and val > 0:
+            manual = min(int(val), resto)
+        redondeo = self._calc_redondeo(resto - manual)
+        return {
+            "juego": int(juego),
+            "contado": int(contado),
+            "manual": int(manual),
+            "redondeo": int(redondeo),
+            "total": int(juego + contado + manual + redondeo),
+        }
+
+    def _calc_descuento(self, subtotal: int) -> int:
+        """Descuento total (juego de 6 + contado + manual + redondeo)."""
+        return self._desglose_descuento(subtotal)["total"]
+
+    def _calc_redondeo(self, total: int) -> int:
+        """Lo que hay que bajar para que el total dé redondo (a la centena).
+
+        Ej.: 6 sillas a $33.334 = $200.004 -> se cobra $200.000. Solo baja
+        (nunca cobra de más) y no se usa en crédito personal.
+        """
+        if getattr(self, "_credito_personal_mode", False) or total <= 0:
+            return 0
+        return int(total) % 100
 
     def _calc_interes(self, base: int) -> int:
         metodo = (
@@ -3311,6 +3416,16 @@ class BoletaView(QMainWindow):
         envio = self._get_envio_value() if self.envio_cb.isChecked() else 0
 
         total = total_base
+        if hasattr(self, "desc_contado_cb"):
+            posible = self._desc_contado_posible()
+            self.desc_contado_cb.setVisible(posible > 0)
+            self.desc_contado_cb.setText(f"Descuento contado: -${_fmt_money(posible)}")
+        if hasattr(self, "desc_juego_label"):
+            juego = dc.descuento_juego(self.cart_items or [])
+            self.desc_juego_label.setVisible(juego > 0)
+            self.desc_juego_label.setText(
+                f"Precio por juego de 6: -${_fmt_money(juego)}"
+            )
         self.subtotal_label.setText(f"Subtotal: ${_fmt_money(subtotal)}")
         self.descuento_label.setText(f"Descuento: ${_fmt_money(descuento)}")
         if hasattr(self, "interes_info_label"):
@@ -3809,6 +3924,32 @@ class BoletaView(QMainWindow):
         descuento_tipo = None
         if desc_val > 0 and not getattr(self, "_credito_personal_mode", False):
             descuento_tipo = "porcentaje" if desc_tipo == "porcentaje" else "monto"
+        partes = self._desglose_descuento(subtotal)
+        if partes["juego"] or partes["contado"] or partes["redondeo"]:
+            # La venta recalcula el descuento con tipo/valor: se manda el total
+            # (juego + contado + manual + redondeo) como monto fijo para que
+            # cierre igual que en pantalla.
+            descuento_tipo = "monto"
+            desc_val = float(partes["total"])
+            lineas_desc = []
+            if partes["juego"]:
+                lineas_desc.append(
+                    f"Precio por juego de 6: ${_fmt_money(partes['juego'])}"
+                )
+            if partes["contado"]:
+                linea = f"Descuento contado: ${_fmt_money(partes['contado'])}"
+                if tipo_pago in ("sena", "domicilio"):
+                    linea += (
+                        " (el saldo se paga en efectivo, QR / transferencia o "
+                        "débito; con crédito se cobra la diferencia)"
+                    )
+                lineas_desc.append(linea)
+            if partes["manual"]:
+                lineas_desc.append(f"Descuento: ${_fmt_money(partes['manual'])}")
+            if partes["redondeo"]:
+                lineas_desc.append(f"Redondeo: ${_fmt_money(partes['redondeo'])}")
+            extra = " | ".join(lineas_desc)
+            notas = f"{notas} | {extra}" if notas else extra
 
         # Productos sin stock vendidos como encargados: confirmar antes de emitir.
         encargados = [
@@ -3880,6 +4021,10 @@ class BoletaView(QMainWindow):
         self.cart_items = []
         if hasattr(self, "descuento_input"):
             self.descuento_input.clear()
+        if hasattr(self, "desc_contado_cb"):
+            self.desc_contado_cb.blockSignals(True)
+            self.desc_contado_cb.setChecked(True)
+            self.desc_contado_cb.blockSignals(False)
         self.tarjeta_cuotas.setValue(1)
         self.tarjeta_interes_pct.setValue(0)
         self.pago_completo_cb.setChecked(True)

@@ -292,7 +292,7 @@ def _draw_remito(
             y -= 14
             box = 10
             c.rect(margin, y - 2, box, box, stroke=1, fill=0)
-            c.drawString(margin + box + 6, y, "Transferencia")
+            c.drawString(margin + box + 6, y, "QR / Transferencia")
             c.rect(margin + 120, y - 2, box, box, stroke=1, fill=0)
             c.drawString(margin + 120 + box + 6, y, "Efectivo")
 

@@ -4087,10 +4087,9 @@ class VentasWindow(QMainWindow):
 
         opciones = [
             "Efectivo",
-            "Transferencia",
+            "QR / Transferencia",
             "Tarjeta de Débito",
             "Tarjeta de Crédito",
-            "QR",
         ]
         group = QButtonGroup(dlg)
         radios = []
@@ -4110,6 +4109,26 @@ class VentasWindow(QMainWindow):
         if dlg.exec() == QDialog.Accepted:
             sel_id = group.checkedId()
             forma = opciones[sel_id if sel_id >= 0 else 0]
+            # Si la venta se hizo con descuento contado y el saldo se paga con
+            # crédito, avisar para que cobren la diferencia.
+            try:
+                from models import descuento_contado as dc
+
+                det = vm.get_venta_detalle(venta_id) or {}
+                if "descuento contado" in str(
+                    det.get("notas") or ""
+                ).lower() and not dc.es_metodo_contado(forma):
+                    resp = QMessageBox.question(
+                        self,
+                        "Descuento contado",
+                        "Esta venta se hizo con DESCUENTO CONTADO (10%).\n\n"
+                        f"El saldo se va a pagar con {forma}: corresponde cobrar "
+                        "la diferencia aparte.\n\n¿Completar el pago igual?",
+                    )
+                    if resp != QMessageBox.Yes:
+                        return
+            except Exception:
+                pass
             success, msg = vm.completar_pago_sena(venta_id, forma, self.username)
             if success:
                 QMessageBox.information(self, "Pago", "Pago completado correctamente")

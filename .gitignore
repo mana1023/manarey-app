@@ -46,7 +46,11 @@ logs/
 *.log
 
 # ── Tests temporales ──────────────────────────────────────────────────────────
-test_*.py
+# Solo los sueltos de la raíz (test_file.py, test_merge.py...). Los de tests/ SÍ se
+# versionan: antes este patrón ignoraba también tests/test_*.py y no había ninguno en git.
+/test_*.py
+/scripts/test_*.py
+/models/test_*.py
 debug_*.py
 *_backup.py
 *_old.py
