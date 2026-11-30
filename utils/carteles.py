@@ -245,6 +245,7 @@ def construir_carteles(
         pct = float(p.get("desc_contado_pct") or 0)
         monto = float(p.get("desc_contado_monto") or 0)
         cartel = {
+            "_producto": p,
             "titulo": str(p.get("nombre") or "").strip().upper(),
             "subtitulo": _subtitulo(p),
             "lista": lista,

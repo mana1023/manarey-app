@@ -272,7 +272,8 @@ def test_la_venta_manda_el_descuento_como_monto(boleta):
     assert capturado["descuento_valor"] == 20004
     assert capturado["forma_pago"] == "Efectivo"
     assert capturado["pagos"][0]["monto"] == 180000 + 129500
-    assert "Descuento contado: $20.004" in capturado["notas"]
+    assert "Descuento contado 10%" in capturado["notas"]
+    assert "20.004" not in capturado["notas"]
 
 
 def test_ficha_nueva_hereda_la_marca_por_nombre_medida_y_fabricante():
@@ -285,7 +286,9 @@ def test_ficha_nueva_hereda_la_marca_por_nombre_medida_y_fabricante():
         {"id": 4, "nombre": "cucheta", "medida": "1 plaza", "fabricante": "",
          "material": "caño"},
     ]  # fmt: skip
-    with patch.object(dc, "get_flags", lambda ids: {1: (10.0, 0.0)}), patch.object(
+    with patch.object(
+        dc, "get_flags", lambda ids, **kw: {1: (10.0, 0.0)}
+    ), patch.object(
         dc,
         "get_flags_por_clave",
         lambda: {
@@ -302,6 +305,7 @@ def test_sin_base_no_rompe_la_venta():
     with patch.object(dc, "get_connection", side_effect=RuntimeError("sin red")):
         dc.aplicar_flags(productos)
     assert productos[0]["desc_contado_pct"] == 0.0
+    assert productos[0]["_sin_datos_descuento"] is True
 
 
 def test_venta_con_tarjeta_solo_redondeo(boleta):

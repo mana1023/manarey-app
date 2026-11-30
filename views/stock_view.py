@@ -164,6 +164,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStyle,
     QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
     QToolTip,
@@ -343,6 +344,8 @@ class ElideDelegate(QStyledItemDelegate):
         painter.restore()
 
 
+from utils.precio_celda import ROL_DESC_CONTADO, PrecioDelegate  # noqa: E402
+
 # Un solo watchdog por programa (antes se creaba uno por cada StockView).
 _WATCHDOG_ACTIVO = False
 
@@ -411,6 +414,13 @@ class LoadingThread(QThread):
             )
             if self.isInterruptionRequested():
                 return
+            # Descuento contado y precio de juego, para mostrarlos en Precio.
+            try:
+                from models import descuento_contado as _dc
+
+                _dc.aplicar_flags([r for r in rows if isinstance(r, dict)])
+            except Exception:
+                pass
             self.data_loaded.emit(self.load_id, rows)
         except Exception as e:
             logger.error(f"Error cargando datos: {e}")
@@ -3172,6 +3182,8 @@ QPushButton:disabled { background: rgba(245,158,11,0.05); color: #6c6c7a; border
             # de la tabla ignora item.setBackground).
             self.table.setItemDelegate(FondoDelegate(self.table))
             self.table.setItemDelegateForColumn(0, ElideDelegate(self.table))
+            # Precio: abajo, en rojo, el de contado (efectivo, QR / transf., débito)
+            self.table.setItemDelegateForColumn(8, PrecioDelegate(self.table))
         except Exception:
             pass
 
@@ -3777,6 +3789,7 @@ QPushButton:disabled { background: rgba(245,158,11,0.05); color: #6c6c7a; border
             )
             price_item.setForeground(QColor(34, 197, 94))
             price_item.setFlags(price_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            StockView._set_datos_contado(price_item, p, precio)
             table.setItem(i, 8, price_item)
 
             key = (
@@ -3795,6 +3808,18 @@ QPushButton:disabled { background: rgba(245,158,11,0.05); color: #6c6c7a; border
             pen = int(p.get("encargo_pendiente") or 0)
             if ing or pen:
                 self._marcar_fila_encargo(i, p, ing, pen)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _set_datos_contado(price_item, p, precio):
+        """Guarda en la celda de Precio el descuento contado y arma el tooltip."""
+        try:
+            from utils.precio_celda import datos_desc, tooltip_precios
+
+            datos = datos_desc(p)
+            price_item.setData(ROL_DESC_CONTADO, datos)
+            price_item.setToolTip(tooltip_precios(int(precio or 0), datos))
         except Exception:
             pass
 
@@ -7619,6 +7644,83 @@ QPushButton:disabled { background: rgba(245,158,11,0.05); color: #6c6c7a; border
         desc_lay.addWidget(contado_label)
         layout.addWidget(desc_box)
 
+        # --- Juego de 6 (solo sillas de comedor) ---
+        juego_box = None
+        _juego_ini = (0.0, 0.0)
+        try:
+            from utils.carteles import es_silla_de_juego as _es_silla
+
+            _es_silla_juego = _es_silla(product)
+        except Exception:
+            _es_silla_juego = False
+        if _es_silla_juego:
+            try:
+                _juego_ini = _dc.get_precios_juego([product_id]).get(
+                    int(product_id), (0.0, 0.0)
+                )
+            except Exception:
+                _juego_ini = (0.0, 0.0)
+            juego_box = QFrame(dialog)
+            juego_box.setStyleSheet(
+                "QFrame{border:1px solid rgba(201,160,64,0.55);border-radius:10px;}"
+                "QLabel,QLineEdit{border:none;}"
+            )
+            jl = QVBoxLayout(juego_box)
+            jl.setContentsMargins(12, 10, 12, 10)
+            jl.setSpacing(4)
+            jt = QLabel("Precio por juego de 6", juego_box)
+            jt.setStyleSheet("font-weight:700; font-size:14px;")
+            jl.addWidget(jt)
+            fila_j = QHBoxLayout()
+            fila_j.addWidget(QLabel("Tarjeta:", juego_box))
+            juego_input = QLineEdit(juego_box)
+            juego_input.setStyleSheet(
+                "border:1px solid #555;border-radius:6px;padding:4px;"
+            )
+            fila_j.addWidget(juego_input)
+            fila_j.addWidget(QLabel("Contado:", juego_box))
+            juego_c_input = QLineEdit(juego_box)
+            juego_c_input.setStyleSheet(
+                "border:1px solid #555;border-radius:6px;padding:4px;"
+            )
+            fila_j.addWidget(juego_c_input)
+            jl.addLayout(fila_j)
+            if _juego_ini[0]:
+                juego_input.setText(f"{int(_juego_ini[0]):,}".replace(",", "."))
+            if _juego_ini[1]:
+                juego_c_input.setText(f"{int(_juego_ini[1]):,}".replace(",", "."))
+            juego_info = QLabel("", juego_box)
+            juego_info.setWordWrap(True)
+            jl.addWidget(juego_info)
+            layout.addWidget(juego_box)
+
+            def _num(w) -> int:
+                return int(re.sub(r"[^0-9]", "", w.text() or "") or 0)
+
+            def update_juego():
+                precio = _precio_en_edicion()
+                seis = precio * 6
+                txt = f"6 sueltas: ${seis:,}".replace(",", ".")
+                prob = _dc.problema_juego(
+                    precio, _num(juego_input), _num(juego_c_input)
+                )
+                if prob:
+                    juego_info.setStyleSheet("color:#f87171; font-size:12px;")
+                    juego_info.setText(f"{txt}. {prob}")
+                else:
+                    juego_info.setStyleSheet("color:#9ca3af; font-size:12px;")
+                    juego_info.setText(
+                        txt
+                        + (
+                            ". Vacío = se cobran 6 sueltas."
+                            if not _num(juego_input)
+                            else ""
+                        )
+                    )
+
+            for _w in (juego_input, juego_c_input):
+                _w.textChanged.connect(lambda *_: update_juego())
+
         def _precio_en_edicion() -> int:
             txt = price_input.text().strip()
             if not txt:
@@ -7696,9 +7798,13 @@ QPushButton:disabled { background: rgba(245,158,11,0.05); color: #6c6c7a; border
                 )
             update_preview()
             update_contado()
+            if juego_box is not None:
+                update_juego()
 
         price_input.textChanged.connect(on_price_changed)
         update_contado()
+        if juego_box is not None:
+            update_juego()
 
         buttons = QHBoxLayout()
         save_btn = QPushButton("Aplicar")
@@ -7715,6 +7821,24 @@ QPushButton:disabled { background: rgba(245,158,11,0.05); color: #6c6c7a; border
                 return False
             try:
                 n = _dc.set_marca(product_id, desc_cb.isChecked(), monto=_monto_fijo)
+                # Reflejarlo ya en la fila (precio con descuento y tooltip)
+                try:
+                    prod = self._products_by_id.get(product_id)
+                    if prod is not None:
+                        activo = desc_cb.isChecked()
+                        prod["desc_contado_pct"] = (
+                            _dc.PCT_POR_DEFECTO if activo and _monto_fijo <= 0 else 0
+                        )
+                        prod["desc_contado_monto"] = _monto_fijo if activo else 0
+                        fila = self._row_by_product_id.get(product_id)
+                        celda = self.table.item(fila, 8) if fila is not None else None
+                        if celda is not None:
+                            StockView._set_datos_contado(
+                                celda, prod, prod.get("precio_venta") or current_price
+                            )
+                            self.table.viewport().update()
+                except Exception:
+                    pass
                 estado = "activado" if desc_cb.isChecked() else "quitado"
                 self._show_toast(
                     f"Descuento contado {estado} ({n} fichas, todos los locales)",
@@ -7729,11 +7853,43 @@ QPushButton:disabled { background: rgba(245,158,11,0.05); color: #6c6c7a; border
                 )
                 return False
 
+        def _guardar_juego() -> bool:
+            """Guarda el precio del juego de 6 si cambió. True si lo cambió."""
+            if juego_box is None:
+                return False
+            nuevo = (float(_num(juego_input)), float(_num(juego_c_input)))
+            if nuevo == (float(_juego_ini[0] or 0), float(_juego_ini[1] or 0)):
+                return False
+            prob = _dc.problema_juego(_precio_en_edicion(), *nuevo)
+            if prob and nuevo[0] > 0:
+                resp = QMessageBox.question(
+                    dialog, "Precio por juego de 6", prob + " ¿Guardarlo igual?"
+                )
+                if resp != QMessageBox.StandardButton.Yes:
+                    return False
+            try:
+                n = _dc.set_precio_juego(product_id, *nuevo)
+                prod = self._products_by_id.get(product_id)
+                if prod is not None:
+                    prod["precio_juego"], prod["precio_juego_contado"] = nuevo
+                self._show_toast(
+                    f"Precio por juego de 6 guardado ({n} fichas, todos los locales)",
+                    tipo="ok",
+                )
+                return True
+            except Exception as e:
+                self._show_toast(
+                    f"No se pudo guardar el juego: {e}", persistent=True, tipo="error"
+                )
+                return False
+
         def on_save_price():
             txt = price_input.text().strip()
             if not txt:
-                # Solo se cambió el tilde de descuento, sin tocar el precio
-                if _guardar_marca():
+                # Solo se cambió el tilde de descuento o el juego, sin tocar el precio
+                cambio_marca = _guardar_marca()
+                cambio_juego = _guardar_juego()
+                if cambio_marca or cambio_juego:
                     dialog.accept()
                     return
                 self._show_toast("Ingresa un precio", persistent=True, tipo="error")
@@ -7751,6 +7907,7 @@ QPushButton:disabled { background: rgba(245,158,11,0.05); color: #6c6c7a; border
                     )
                     return
                 _guardar_marca()
+                _guardar_juego()
                 old_value = product.get("precio_venta")
                 if ids_by_local:
                     ok_any = False

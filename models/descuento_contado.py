@@ -195,7 +195,9 @@ def descuento_por_pagos(
     return int(round(completo * fraccion))
 
 
-def get_flags(ids: Iterable[int]) -> Dict[int, Tuple[float, float]]:
+def get_flags(
+    ids: Iterable[int], lanzar: bool = False
+) -> Dict[int, Tuple[float, float]]:
     """{producto_id: (pct, monto)} solo de los productos con descuento.
 
     Si la columna todavía no existe o falla la consulta devuelve {} (sin
@@ -222,6 +224,8 @@ def get_flags(ids: Iterable[int]) -> Dict[int, Tuple[float, float]]:
                 conn.rollback()
         except Exception:
             pass
+        if lanzar:
+            raise
         return {}
     finally:
         if conn is not None:
@@ -308,15 +312,26 @@ def get_precios_juego(ids: Iterable[int]) -> Dict[int, Tuple[float, float]]:
                 pass
 
 
-def aplicar_flags(productos: List[dict]) -> None:
+def aplicar_flags(productos: List[dict]) -> bool:
     """Agrega desc_contado_pct / desc_contado_monto a cada dict de producto.
 
     Primero por id; si la ficha no está marcada pero hay otra con el mismo
     nombre, material, medida y fabricante que sí, hereda esa marca.
     """
     if not productos:
-        return
-    flags = get_flags(p.get("id") for p in productos)
+        return True
+    try:
+        flags = get_flags((p.get("id") for p in productos), lanzar=True)
+    except Exception:
+        # Sin conexión: se marcan para que la caja avise que el descuento
+        # no se aplica solo.
+        for p in productos:
+            p["_sin_datos_descuento"] = True
+            p.setdefault("desc_contado_pct", 0.0)
+            p.setdefault("desc_contado_monto", 0.0)
+            p.setdefault("precio_juego", 0.0)
+            p.setdefault("precio_juego_contado", 0.0)
+        return False
     por_clave = get_flags_por_clave() if len(flags) < len(productos) else {}
     for p in productos:
         pct, monto = flags.get(int(p.get("id") or 0), (0.0, 0.0))
@@ -337,6 +352,8 @@ def aplicar_flags(productos: List[dict]) -> None:
         jg, jc = juegos.get(int(p.get("id") or 0), (0.0, 0.0))
         p["precio_juego"] = jg
         p["precio_juego_contado"] = jc
+        p.pop("_sin_datos_descuento", None)
+    return True
 
 
 def set_marca(producto_id: int, activo: bool, monto: float = 0) -> int:
@@ -376,6 +393,62 @@ def set_marca(producto_id: int, activo: bool, monto: float = 0) -> int:
             pass
 
 
+def set_precio_juego(producto_id: int, juego: float, juego_contado: float) -> int:
+    """Guarda el precio del juego de 6 (tarjeta y contado) en todos los locales.
+
+    Mismo criterio que ``set_marca``: todas las fichas con igual nombre,
+    material, medida y fabricante. 0 lo borra. Devuelve filas tocadas.
+    """
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "UPDATE productos q SET precio_juego=%s, precio_juego_contado=%s "
+            "FROM productos p WHERE p.id=%s "
+            "AND LOWER(TRIM(q.nombre))=LOWER(TRIM(p.nombre)) "
+            "AND LOWER(TRIM(COALESCE(q.material,'')))=LOWER(TRIM(COALESCE(p.material,''))) "
+            "AND LOWER(TRIM(COALESCE(q.medida,'')))=LOWER(TRIM(COALESCE(p.medida,''))) "
+            "AND LOWER(TRIM(COALESCE(q.fabricante,'')))=LOWER(TRIM(COALESCE(p.fabricante,'')))",
+            (float(juego or 0), float(juego_contado or 0), int(producto_id)),
+        )
+        n = cur.rowcount
+        conn.commit()
+        return int(n or 0)
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        try:
+            put_connection(conn)
+        except Exception:
+            pass
+
+
+def problema_juego(precio: float, juego: float, juego_contado: float) -> str:
+    """Texto del problema si el precio de juego no se va a poder usar; "" si está bien."""
+    precio, juego, juego_contado = (
+        float(precio or 0),
+        float(juego or 0),
+        float(juego_contado or 0),
+    )
+    if juego <= 0:
+        return ""
+    seis = precio * JUEGO
+    if juego > seis:
+        return "El juego de 6 sale más caro que 6 sueltas."
+    if juego < seis * (1 - TOPE_JUEGO):
+        return (
+            "El juego de 6 es más de 5% más barato que 6 sueltas: la caja no lo va "
+            "a usar (pensado para cuando el precio quedó viejo)."
+        )
+    if juego_contado and juego_contado >= juego:
+        return "El precio de contado del juego tiene que ser menor que el de tarjeta."
+    return ""
+
+
 def ensure_schema(conn) -> None:
     """Agrega las columnas a productos (idempotente). Lo corre el admin."""
     cur = conn.cursor()
@@ -391,3 +464,18 @@ def ensure_schema(conn) -> None:
     cur.execute(
         "ALTER TABLE productos ADD COLUMN IF NOT EXISTS precio_juego_contado NUMERIC DEFAULT 0"
     )
+
+
+def etiqueta_descuento(items: List[dict]) -> str:
+    """Cómo se nombra el descuento contado del carrito, sin decir cuánta plata es.
+
+    "10%"; "$10.000 c/u" (ventiladores, reposeras); o los dos juntos.
+    """
+    pcts = sorted({float(it.get("desc_contado_pct") or 0) for it in items or []
+                   if float(it.get("desc_contado_monto") or 0) <= 0
+                   and float(it.get("desc_contado_pct") or 0) > 0})  # fmt: skip
+    montos = sorted({float(it.get("desc_contado_monto") or 0) for it in items or []
+                     if float(it.get("desc_contado_monto") or 0) > 0})  # fmt: skip
+    partes = [f"{int(p) if float(p).is_integer() else p}%" for p in pcts]
+    partes += ["$" + format(int(m), ",").replace(",", ".") + " c/u" for m in montos]
+    return " + ".join(partes)

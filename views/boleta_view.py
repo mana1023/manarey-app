@@ -97,6 +97,12 @@ from models import ventas_model as vm
 from models.firestore_db import list_products_by_local
 from utils.flow_layout import FlowContainer, FlowLayout
 from utils.fondo_filas import ROL_FONDO, FondoDelegate
+from utils.precio_celda import (
+    ROL_DESC_CONTADO,
+    PrecioDelegate,
+    datos_desc,
+    tooltip_precios,
+)
 from utils.ui_scale import scale, scale_font
 
 _APPDATA = os.environ.get("APPDATA")
@@ -750,6 +756,10 @@ class ProductLoadWorker(QThread):
                         local or "", "", "", "", "", "", "", ""
                     )
                     products = self._clean(raw or [])
+                    # Sin conexión no se sabe qué lleva descuento contado ni
+                    # precio de juego: la caja lo avisa.
+                    for p in products:
+                        p["_sin_datos_descuento"] = True
                 except Exception:
                     products = []
 
@@ -898,6 +908,10 @@ class ProductSelectionModel(QAbstractTableModel):
                 )
             except Exception:
                 return QColor("#1f1f22") if (row % 2 == 0) else QColor("#1b1b1f")
+        if col == 8 and role == ROL_DESC_CONTADO:
+            return datos_desc(p)
+        if col == 8 and role == Qt.ToolTipRole:
+            return tooltip_precios(int(p.get("precio_venta") or 0), datos_desc(p))
         if role == Qt.ToolTipRole and col == 0:
             nombre = (p.get("nombre") or "").strip()
             partes = [
@@ -1274,6 +1288,8 @@ class ProductSelectionDialog(QDialog):
 
         self.table_model = ProductSelectionModel([], self.cart, self)
         self.table.setModel(self.table_model)
+        # Precio: abajo, en rojo, el de contado (efectivo, QR / transf., débito)
+        self.table.setItemDelegateForColumn(8, PrecioDelegate(self.table))
         hdr = self.table.horizontalHeader()
         hdr.setSectionsMovable(True)
         hdr.setSectionResizeMode(QHeaderView.Stretch)
@@ -1894,6 +1910,7 @@ class ProductSelectionDialog(QDialog):
                         flags_src.get("desc_contado_monto") or 0
                     ),
                     "precio_juego": float(flags_src.get("precio_juego") or 0),
+                    "sin_datos_descuento": bool(flags_src.get("_sin_datos_descuento")),
                     "precio_juego_contado": float(
                         flags_src.get("precio_juego_contado") or 0
                     ),
@@ -2818,7 +2835,7 @@ class BoletaView(QMainWindow):
         # Descuento automático por pago contado (efectivo, QR / transferencia,
         # débito) en los productos marcados. Arranca tildado; el vendedor
         # puede destildarlo si no corresponde.
-        self.desc_contado_cb = QCheckBox("Descuento contado: $0")
+        self.desc_contado_cb = QCheckBox("Descuento contado 10%")
         self.desc_contado_cb.setChecked(True)
         self.desc_contado_cb.setCursor(Qt.PointingHandCursor)
         self.desc_contado_cb.setStyleSheet("QCheckBox{color:#86efac;font-weight:800;}")
@@ -2829,6 +2846,24 @@ class BoletaView(QMainWindow):
         self.desc_contado_cb.toggled.connect(self._on_values_changed)
         self.desc_contado_cb.setVisible(False)
         card.layout().addWidget(self.desc_contado_cb)
+        self.offline_aviso = QLabel(
+            "SIN CONEXIÓN: el descuento contado y el precio por juego no se "
+            "aplican solos. Ponelos a mano en Descuento."
+        )
+        self.offline_aviso.setWordWrap(True)
+        self.offline_aviso.setStyleSheet(
+            "color:#fff;background:#b91c1c;border-radius:8px;padding:6px 8px;font-weight:800;"
+        )
+        self.offline_aviso.setVisible(False)
+        card.layout().addWidget(self.offline_aviso)
+        self.desc_split_ayuda = QLabel(
+            "Pago dividido: el descuento se aplica solo a lo que se paga en "
+            "efectivo, QR / transferencia o débito."
+        )
+        self.desc_split_ayuda.setWordWrap(True)
+        self.desc_split_ayuda.setStyleSheet("color:#fcd34d;font-size:12px;")
+        self.desc_split_ayuda.setVisible(False)
+        card.layout().addWidget(self.desc_split_ayuda)
         self.desc_juego_label = QLabel("")
         self.desc_juego_label.setStyleSheet("color:#86efac;font-weight:800;")
         self.desc_juego_label.setVisible(False)
@@ -3419,13 +3454,22 @@ class BoletaView(QMainWindow):
         if hasattr(self, "desc_contado_cb"):
             posible = self._desc_contado_posible()
             self.desc_contado_cb.setVisible(posible > 0)
-            self.desc_contado_cb.setText(f"Descuento contado: -${_fmt_money(posible)}")
+            etiqueta = dc.etiqueta_descuento(
+                [it for it in (self.cart_items or []) if dc.item_tiene_descuento(it)]
+            )
+            self.desc_contado_cb.setText(f"Descuento contado {etiqueta}".strip())
+            if hasattr(self, "desc_split_ayuda"):
+                metodos = self._metodos_seleccionados()
+                parcial = len(metodos) > 1 and not dc.todos_contado(metodos)
+                self.desc_split_ayuda.setVisible(posible > 0 and parcial)
+        if hasattr(self, "offline_aviso"):
+            self.offline_aviso.setVisible(
+                any(it.get("sin_datos_descuento") for it in (self.cart_items or []))
+            )
         if hasattr(self, "desc_juego_label"):
             juego = dc.descuento_juego(self.cart_items or [])
             self.desc_juego_label.setVisible(juego > 0)
-            self.desc_juego_label.setText(
-                f"Precio por juego de 6: -${_fmt_money(juego)}"
-            )
+            self.desc_juego_label.setText("Precio por juego de 6 aplicado")
         self.subtotal_label.setText(f"Subtotal: ${_fmt_money(subtotal)}")
         self.descuento_label.setText(f"Descuento: ${_fmt_money(descuento)}")
         if hasattr(self, "interes_info_label"):
@@ -3925,6 +3969,25 @@ class BoletaView(QMainWindow):
         if desc_val > 0 and not getattr(self, "_credito_personal_mode", False):
             descuento_tipo = "porcentaje" if desc_tipo == "porcentaje" else "monto"
         partes = self._desglose_descuento(subtotal)
+        if partes["contado"] and tipo_pago in ("sena", "domicilio"):
+            resp = QMessageBox.question(
+                self,
+                "Descuento contado",
+                "Esta venta tiene DESCUENTO CONTADO.\n\n"
+                "¿El saldo también lo va a pagar en efectivo, QR / transferencia "
+                "o débito?\n\n"
+                "Si lo va a pagar con tarjeta de crédito, respondé No: se saca el "
+                "descuento y revisás el total antes de emitir.",
+            )
+            if resp != QMessageBox.Yes:
+                self.desc_contado_cb.setChecked(False)
+                self._on_values_changed()
+                QMessageBox.information(
+                    self,
+                    "Descuento contado",
+                    "Se quitó el descuento contado. Revisá el total y volvé a emitir.",
+                )
+                return
         if partes["juego"] or partes["contado"] or partes["redondeo"]:
             # La venta recalcula el descuento con tipo/valor: se manda el total
             # (juego + contado + manual + redondeo) como monto fijo para que
@@ -3933,11 +3996,15 @@ class BoletaView(QMainWindow):
             desc_val = float(partes["total"])
             lineas_desc = []
             if partes["juego"]:
-                lineas_desc.append(
-                    f"Precio por juego de 6: ${_fmt_money(partes['juego'])}"
-                )
+                lineas_desc.append("Precio por juego de 6")
             if partes["contado"]:
-                linea = f"Descuento contado: ${_fmt_money(partes['contado'])}"
+                etiqueta = dc.etiqueta_descuento(
+                    [it for it in self.cart_items if dc.item_tiene_descuento(it)]
+                )
+                linea = f"Descuento contado {etiqueta}".strip()
+                metodos = self._metodos_seleccionados()
+                if len(metodos) > 1 and not dc.todos_contado(metodos):
+                    linea += " (sobre lo pagado en contado)"
                 if tipo_pago in ("sena", "domicilio"):
                     linea += (
                         " (el saldo se paga en efectivo, QR / transferencia o "

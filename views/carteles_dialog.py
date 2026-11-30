@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from models import carteles_impresos as ci
 from models import descuento_contado as dc
 from utils import carteles as ca
 
@@ -82,6 +83,9 @@ class _CargaProductos(QThread):
             productos = list_products_by_local(self.local) or []
             productos = [p for p in productos if (p.get("nombre") or "").strip()]
             dc.aplicar_flags(productos)
+            impresos = ci.leer()
+            for p in productos:
+                p["_impreso"] = impresos.get(ci.clave(p))
         except Exception:
             logger.exception("Carteles: no se pudieron cargar los productos")
         if not self.isInterruptionRequested():
@@ -98,6 +102,7 @@ COLS = [
     "Stock",
     "Tarjeta",
     "Contado",
+    "Cartel",
 ]
 
 
@@ -198,6 +203,12 @@ class CartelesDialog(QDialog):
         self.solo_marcados = QCheckBox("Ver solo los marcados")
         self.solo_marcados.toggled.connect(self._filtrar)
         filtros2.addWidget(self.solo_marcados)
+        self.solo_reimprimir = QCheckBox("Solo para reimprimir")
+        self.solo_reimprimir.setToolTip(
+            "Productos cuyo precio cambió desde que se imprimió su cartel"
+        )
+        self.solo_reimprimir.toggled.connect(self._filtrar)
+        filtros2.addWidget(self.solo_reimprimir)
         filtros2.addStretch()
         btn_todos = QPushButton("Marcar todos los que se ven")
         btn_todos.clicked.connect(lambda: self._marcar_visibles(True))
@@ -215,7 +226,7 @@ class CartelesDialog(QDialog):
         self.tabla.setAlternatingRowColors(False)
         h = self.tabla.horizontalHeader()
         h.setSectionResizeMode(1, QHeaderView.Stretch)
-        for i in (0, 2, 3, 4, 5, 6, 7, 8):
+        for i in (0, 2, 3, 4, 5, 6, 7, 8, 9):
             h.setSectionResizeMode(i, QHeaderView.ResizeToContents)
         self.tabla.itemChanged.connect(self._item_cambiado)
         self.tabla.cellDoubleClicked.connect(self._doble_click)
@@ -269,6 +280,9 @@ class CartelesDialog(QDialog):
         fila_sillas.addWidget(self.sillas_n)
         fila_sillas.addStretch()
         der.addLayout(fila_sillas)
+        self.con_alzada.toggled.connect(lambda *_: self._filtrar())
+        self.sillas_juego.toggled.connect(lambda *_: self._filtrar())
+        self.sillas_n.valueChanged.connect(lambda *_: self._filtrar())
         self.con_cuotas = QCheckBox("Mostrar 3 cuotas sin interés")
         self.con_cuotas.setChecked(True)
         der.addWidget(self.con_cuotas)
@@ -358,6 +372,11 @@ class CartelesDialog(QDialog):
                 and int(p.get("id") or 0) not in self.seleccion
             ):
                 continue
+            if (
+                self.solo_reimprimir.isChecked()
+                and self._estado_cartel(p) != "Reimprimir"
+            ):
+                continue
             if palabras:
                 texto = _norm(" ".join(str(p.get(k) or "") for k in
                                        ("nombre", "medida", "material", "color", "fabricante", "categoria")))  # fmt: skip
@@ -403,6 +422,7 @@ class CartelesDialog(QDialog):
                 str(int(p.get("cantidad") or 0)),
                 _fmt(lista),
                 _fmt(contado) if contado is not None else "—",
+                self._estado_cartel(p),
             ]
             for col, v in enumerate(valores, start=1):
                 it = QTableWidgetItem(str(v))
@@ -410,6 +430,17 @@ class CartelesDialog(QDialog):
                     it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 if col == 8 and contado is not None:
                     it.setForeground(rojo)
+                if col == 9:
+                    it.setTextAlignment(Qt.AlignCenter)
+                    if v == "Reimprimir":
+                        it.setForeground(QColor("#fbbf24"))
+                        imp = p.get("_impreso") or ()
+                        it.setToolTip(
+                            f"Impreso el {imp[2] if len(imp) > 2 else '?'} con "
+                            f"{_fmt(imp[0]) if imp else '?'}: el precio cambió"
+                        )
+                    elif v == "Al día":
+                        it.setForeground(QColor("#86efac"))
                 if col == 1 and ca.es_placard_pino(p):
                     it.setForeground(oro)
                     it.setToolTip("Placard de pino: el cartel suma su alzada")
@@ -491,6 +522,32 @@ class CartelesDialog(QDialog):
         )
         return sel
 
+    def _opciones(self) -> dict:
+        return {
+            "con_alzada": self.con_alzada.isChecked()
+            if hasattr(self, "con_alzada")
+            else True,
+            "sillas_por_juego": (
+                int(self.sillas_n.value())
+                if hasattr(self, "sillas_juego") and self.sillas_juego.isChecked()
+                else 0
+            ),
+        }
+
+    def _cartel_de(self, p: dict):
+        """El cartel que saldría hoy para este producto (con las opciones elegidas)."""
+        try:
+            c = ca.construir_carteles([p], catalogo=self.productos, **self._opciones())
+            return c[0] if c else None
+        except Exception:
+            return None
+
+    def _estado_cartel(self, p: dict) -> str:
+        c = self._cartel_de(p)
+        if c is None:
+            return "—"
+        return ci.estado((c["lista"], c["contado"]), p.get("_impreso"))
+
     def _generar(self):
         sel = self.productos_seleccionados()
         if not sel:
@@ -535,6 +592,19 @@ class CartelesDialog(QDialog):
         except Exception:
             QMessageBox.information(self, "Carteles", f"PDF guardado en:\n{ruta}")
         self.ultima_ruta = ruta
+        # Anotar con qué precio salió cada cartel, para avisar cuándo reimprimir.
+        filas = []
+        for c in carteles:
+            prod = c.get("_producto")
+            if prod is not None:
+                filas.append((ci.clave(prod), c["lista"], c["contado"]))
+                prod["_impreso"] = (
+                    c["lista"],
+                    c["contado"],
+                    datetime.now().strftime("%d/%m"),
+                )
+        ci.registrar(filas)
+        self._filtrar()
 
     def done(self, r):
         try:

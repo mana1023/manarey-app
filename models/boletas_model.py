@@ -358,6 +358,28 @@ def _draw_footer_logo_background(
         pass
 
 
+def _etiqueta_descuento_boleta(boleta: dict) -> str:
+    """Rótulo del descuento en la boleta, según lo anotado en la venta.
+
+    "- Desc. contado 10%:", "- Desc. juego de 6:" o los dos; si no, "- Descuento:".
+    """
+    notas = str(boleta.get("notas") or "")
+    partes = []
+    if "Descuento contado" in notas:
+        resto = notas.split("Descuento contado", 1)[1]
+        etiqueta = resto.split("|", 1)[0].split("(", 1)[0].strip(" :")
+        partes.append(
+            f"contado {etiqueta}".strip()
+            if etiqueta and "$" not in etiqueta
+            else "contado"
+        )
+    if "Precio por juego de 6" in notas:
+        partes.append("juego de 6")
+    if not partes:
+        return "- Descuento:"
+    return "- Desc. " + " y ".join(partes) + ":"
+
+
 def generar_boleta_pdf_a4_duplicada(boleta: dict, out_path: str) -> tuple:
     """
     Genera PDF A4 con dos copias:
@@ -708,7 +730,13 @@ def generar_boleta_pdf_a4_duplicada(boleta: dict, out_path: str) -> tuple:
                 # Descuento (si aplica)
                 if descuento > 0:
                     rows.append(
-                        ["", "", "- Descuento:", f"-{format_money(descuento)}", ""]
+                        [
+                            "",
+                            "",
+                            _etiqueta_descuento_boleta(boleta),
+                            f"-{format_money(descuento)}",
+                            "",
+                        ]
                     )
                 if interes_monto > 0:
                     if interes_pct:
@@ -1116,7 +1144,13 @@ def generar_boleta_pdf_a4_duplicada(boleta: dict, out_path: str) -> tuple:
                         rows.append(["", "", "Pago envio:", "Sin dato", ""])
                 if descuento > 0:
                     rows.append(
-                        ["", "", "- Descuento:", f"-{format_money(descuento)}", ""]
+                        [
+                            "",
+                            "",
+                            _etiqueta_descuento_boleta(boleta),
+                            f"-{format_money(descuento)}",
+                            "",
+                        ]
                     )
                 if interes_monto > 0:
                     if interes_pct:
