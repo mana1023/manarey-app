@@ -6,14 +6,17 @@
   contado (efectivo, QR / transferencia, débito) grande y el de tarjeta.
 - Placares de pino: cartel con el precio del placard + alzada juntos y el
   de cada uno por separado, con y sin descuento.
+- Productos con varias medidas (mesas, mesadas, toalleros, queseras...):
+  opcionalmente un solo cartel con una tabla Medida / Tarjeta / Contado.
 """
 from __future__ import annotations
 
 import math
 import os
+import re
 import sys
 import unicodedata
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
@@ -223,11 +226,139 @@ def _subtitulo(p: dict) -> str:
     return "  ·  ".join(partes)
 
 
+# ---------------------------------------------------------------- tablas
+_NUM = r"(\d+(?:[.,]\d+)?)"
+
+
+def _medida_cm(m) -> Optional[float]:
+    """Primer número de la medida en cm ("1,20m" -> 120, "80cm" -> 80, "1,30" -> 130)."""
+    t = _norm_medida(m)
+    hallado = re.match(_NUM + r"(cm|mts?|m)?", t)
+    if not hallado:
+        return None
+    v = float(hallado.group(1).replace(",", "."))
+    unidad = hallado.group(2) or ""
+    if unidad.startswith("m") or (not unidad and v < 10):
+        v *= 100
+    return v
+
+
+def _clave_medida(m) -> str:
+    """Igual para "1,50" y "1,50m"; distinta para "80cm" y "80x80"."""
+    t = _norm_medida(m)
+    if "x" in t:
+        return t.replace("cm", "")
+    cm = _medida_cm(m)
+    return format(cm, "g") if cm is not None else t
+
+
+def medida_legible(m) -> str:
+    t = str(m or "").strip()
+    n = _norm_medida(t)
+    if "x" in n:
+        partes = [x for x in n.replace("cm", "").split("x") if x]
+        return " x ".join(partes) + (" cm" if "cm" in n else "")
+    hallado = re.fullmatch(_NUM + r"(cm|mts?|m)?", n)
+    if not hallado:
+        return t
+    num, unidad = hallado.group(1), hallado.group(2) or ""
+    if not unidad:
+        unidad = "m" if float(num.replace(",", ".")) < 10 else "cm"
+    return f"{num} {'m' if unidad.startswith('m') else 'cm'}"
+
+
+def clave_familia(p: dict) -> Tuple[str, str, str]:
+    """Mismo producto en distintas medidas: nombre + material + fabricante.
+
+    Tolera espacios de más y "reforsado"/"reforzado".
+    """
+    nom = " ".join(_norm(p.get("nombre")).split()).replace("z", "s")
+    return nom, _norm(p.get("material")), _norm(p.get("fabricante"))
+
+
+def _familias(catalogo: List[dict]) -> Dict[Tuple[str, str, str], List[dict]]:
+    out: Dict[Tuple[str, str, str], List[dict]] = {}
+    for p in catalogo:
+        med = str(p.get("medida") or "").strip()
+        if float(p.get("precio_venta") or 0) > 0 and med and med != "-":
+            out.setdefault(clave_familia(p), []).append(p)
+    return out
+
+
+def _filas_por_medida(miembros: List[dict]) -> list:
+    """(medida, tarjeta, contado, producto) por medida, de menor a mayor.
+
+    Si una medida tiene dos precios distintos queda el más caro.
+    """
+    por_medida: Dict[str, dict] = {}
+    for p in miembros:
+        k = _clave_medida(p.get("medida"))
+        if not k:
+            continue
+        actual = por_medida.get(k)
+        if actual is None or float(p.get("precio_venta") or 0) > float(
+            actual.get("precio_venta") or 0
+        ):
+            por_medida[k] = p
+    filas = []
+    for p in por_medida.values():
+        lista = int(round(float(p.get("precio_venta") or 0)))
+        contado = precio_contado(
+            lista,
+            float(p.get("desc_contado_pct") or 0),
+            float(p.get("desc_contado_monto") or 0),
+        )
+        filas.append((medida_legible(p.get("medida")), lista, contado, p))
+
+    def orden(f):
+        cm = _medida_cm(f[3].get("medida"))
+        return (cm if cm is not None else 1e9, _norm_medida(f[3].get("medida")))
+
+    filas.sort(key=orden)
+    return filas
+
+
+def _cartel_tabla(p: dict, filas: list, miembros: Optional[List[dict]] = None) -> dict:
+    con_desc = [f[3] for f in filas if f[2] is not None]
+    # Todas las fichas (colores, repetidas) con el mismo precio que su fila quedan
+    # anotadas como impresas; las de otro precio no.
+    impresos = []
+    for medida_k, lista, contado, prod in (
+        (_clave_medida(f[3].get("medida")), f[1], f[2], f[3]) for f in filas
+    ):
+        iguales = [
+            m
+            for m in (miembros or [prod])
+            if _clave_medida(m.get("medida")) == medida_k
+            and int(round(float(m.get("precio_venta") or 0))) == lista
+        ] or [prod]
+        impresos += [(m, lista, contado) for m in iguales]
+    ref = con_desc[0] if con_desc else p
+    mat = str(p.get("material") or "").strip()
+    return {
+        "_producto": p,
+        "_filas_productos": impresos,
+        "tipo": "tabla",
+        "titulo": " ".join(str(p.get("nombre") or "").split()).upper(),
+        "subtitulo": mat.capitalize() if mat and mat != "-" else "",
+        "filas": [(f[0], f[1], f[2]) for f in filas],
+        "lista": min(f[1] for f in filas),
+        "contado": min((f[2] for f in filas if f[2] is not None), default=None),
+        "etiqueta": _etiqueta_descuento(
+            float(ref.get("desc_contado_pct") or 0),
+            float(ref.get("desc_contado_monto") or 0),
+        ),
+        "partes": [],
+        "nota": "",
+    }
+
+
 def construir_carteles(
     productos: List[dict],
     con_alzada: bool = True,
     catalogo: Optional[List[dict]] = None,
     sillas_por_juego: int = 6,
+    tabla_medidas: bool = False,
 ) -> List[dict]:
     """Arma la lista de carteles a partir de dicts de producto.
 
@@ -238,10 +369,25 @@ def construir_carteles(
     """
     catalogo = catalogo or productos
     carteles = []
+    familias = _familias(catalogo) if tabla_medidas else {}
+    familias_hechas = set()
     for p in productos:
         lista = int(round(float(p.get("precio_venta") or 0)))
         if lista <= 0:
             continue
+        if tabla_medidas and not (
+            (int(sillas_por_juego or 0) > 1 and es_silla_de_juego(p))
+            or (con_alzada and buscar_alzada(p, catalogo) is not None)
+        ):
+            fam = clave_familia(p)
+            if fam in familias_hechas:
+                continue
+            miembros = familias.get(fam, [])
+            filas = _filas_por_medida(miembros)
+            if len(filas) >= 2:
+                familias_hechas.add(fam)
+                carteles.append(_cartel_tabla(p, filas, miembros))
+                continue
         pct = float(p.get("desc_contado_pct") or 0)
         monto = float(p.get("desc_contado_monto") or 0)
         cartel = {
@@ -532,6 +678,91 @@ class _Dibujante:
                 c.drawRightString(x + ancho * 0.99, y, fmt_precio(contado))
         return y - fila * 0.4
 
+    def _tabla(self, cartel, x, y_top, ancho, alto):
+        """Varias medidas: etiqueta, tabla Medida / Tarjeta / Contado y cuotas."""
+        c = self.c
+        fp, fn, ft = self.f["precio"], self.f["negrita"], self.f["texto"]
+        filas = cartel["filas"]
+        hay_contado = any(f[2] is not None for f in filas)
+        cx = x + ancho / 2
+        y = y_top
+        if hay_contado:
+            et = min(alto * 0.075, ancho * 0.09)
+            self._etiqueta(cx, y - et, et, cartel["etiqueta"])
+            y -= et * 1.25
+            t_med = max(MIN_PT, self._ajustar(TXT_CONTADO, ft, et * 0.55, ancho * 0.95))
+            y -= t_med
+            self._texto_centrado(TXT_CONTADO, cx, y, ft, t_med, GRIS)
+            y -= t_med * 0.6
+        pie = ""
+        t_pie = 0.0
+        if self.mostrar_cuotas:
+            pie = "Tarjeta de crédito: hasta 3 cuotas sin interés"
+            t_pie = max(MIN_PT, self._ajustar(pie, ft, alto * 0.04, ancho * 0.95))
+        disponible = y - (y_top - alto) - t_pie * 1.8
+        enc_alto = 0.75
+        fila = disponible / (len(filas) + enc_alto + 0.2)
+        # Columnas: medida | tarjeta | contado (el contado, más grande y en rojo)
+        if hay_contado:
+            x_med, x_tar, x_con = x + ancho * 0.03, x + ancho * 0.60, x + ancho * 0.97
+        else:
+            x_med, x_tar, x_con = x + ancho * 0.05, x + ancho * 0.95, None
+        mas_larga = max((f[0] for f in filas), key=len)
+        mayor = fmt_precio(max(f[1] for f in filas))
+        t = min(fila * 0.62, ancho * 0.075)
+        t = self._ajustar(mas_larga, fn, t, ancho * (0.30 if hay_contado else 0.45))
+        t = self._ajustar(mayor, fn, t, ancho * (0.26 if hay_contado else 0.45))
+        t = max(MIN_PT, t)
+        t_con = t
+        if hay_contado:
+            t_con = min(fila * 0.72, self._ajustar(mayor, fp, t * 1.25, ancho * 0.34))
+            t_con = max(t, t_con)
+        t_enc = max(MIN_PT - 0.5, min(t * 0.72, fila * 0.5))
+        # Encabezado
+        y -= fila * enc_alto * 0.8
+        c.setFillColorRGB(*GRIS)
+        c.setFont(ft, t_enc)
+        c.drawString(x_med, y, "Medida")
+        if hay_contado:
+            c.drawRightString(x_tar, y, "Tarjeta")
+            c.setFillColorRGB(*ROJO)
+            c.setFont(fn, t_enc)
+            c.drawRightString(x_con, y, "Contado")
+        else:
+            c.drawRightString(x_tar, y, "Precio")
+        y -= fila * enc_alto * 0.35
+        c.setStrokeColorRGB(*ORO)
+        c.setLineWidth(0.8)
+        c.line(x, y, x + ancho, y)
+        for i, (medida, lista, contado) in enumerate(filas):
+            if i % 2 == 0:
+                c.setFillColorRGB(0.97, 0.95, 0.91)
+                c.rect(x, y - fila, ancho, fila, stroke=0, fill=1)
+            base = y - fila / 2 - t * 0.35
+            c.setFillColorRGB(*TINTA)
+            c.setFont(fn, t)
+            c.drawString(x_med, base, medida)
+            c.drawRightString(x_tar, base, fmt_precio(lista))
+            if x_con is not None:
+                if contado is not None:
+                    c.setFillColorRGB(*ROJO)
+                    c.setFont(fp, t_con)
+                    c.drawRightString(
+                        x_con, y - fila / 2 - t_con * 0.36, fmt_precio(contado)
+                    )
+                else:
+                    c.setFillColorRGB(*GRIS)
+                    c.setFont(ft, t)
+                    c.drawRightString(x_con, base, "—")
+            y -= fila
+        c.setStrokeColorRGB(*ORO)
+        c.setLineWidth(0.6)
+        c.line(x, y, x + ancho, y)
+        if pie:
+            y -= t_pie * 1.5
+            self._texto_centrado(pie, cx, y, ft, t_pie, GRIS)
+        return y
+
     # -- cartel completo
     def cartel(self, cartel, x, y, w, h):
         pad = self._marco(x, y, w, h)
@@ -550,7 +781,9 @@ class _Dibujante:
         cx = x + w / 2
         top = y + h
         con_partes = bool(cartel["partes"])
-        y_cur = self._logo(cx, top, h * (0.12 if con_partes else 0.14), w * 0.55)
+        es_tabla = cartel.get("tipo") == "tabla"
+        alto_logo = 0.10 if es_tabla else (0.12 if con_partes else 0.14)
+        y_cur = self._logo(cx, top, h * alto_logo, w * 0.55)
         self._filete(cx, y_cur - h * 0.015, w * 0.5)
         y_cur = self._titulo(cartel["titulo"], cx, y_cur - h * 0.04, w * 0.94,
                              h * 0.17, h * 0.085)  # fmt: skip
@@ -561,6 +794,11 @@ class _Dibujante:
                 cartel["subtitulo"], cx, y_cur, self.f["texto"], t, GRIS
             )
         libre = y_cur - y - h * 0.02
+        if cartel.get("tipo") == "tabla":
+            self._tabla(
+                cartel, x + w * 0.02, y_cur - h * 0.025, w * 0.96, libre - h * 0.01
+            )
+            return
         if con_partes:
             y_fin = self._precios(cartel, cx, y_cur - h * 0.02, w * 0.94, libre * 0.62)
             self._partes(
@@ -600,6 +838,9 @@ class _Dibujante:
         c.line(x + izq + w * 0.01, y + h * 0.08, x + izq + w * 0.01, y + h * 0.92)
         der_x = x + izq + w * 0.03
         der_w = w - izq - w * 0.03
+        if cartel.get("tipo") == "tabla":
+            self._tabla(cartel, der_x, top - h * 0.02, der_w * 0.98, h * 0.96)
+            return
         self._precios(cartel, der_x + der_w / 2, top - h * 0.04, der_w * 0.95, h * 0.92)
 
 

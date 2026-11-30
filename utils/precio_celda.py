@@ -10,7 +10,7 @@ import re
 from typing import Optional, Tuple
 
 from PySide6.QtCore import QRect, Qt
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QColor, QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QApplication,
     QStyle,
@@ -91,10 +91,35 @@ def precios_de_celda(index) -> Optional[Tuple[int, int]]:
 
 
 class PrecioDelegate(QStyledItemDelegate):
-    """Arriba el precio de tarjeta; abajo, en rojo, "contado $X".
+    """Arriba el precio de tarjeta; abajo, en rojo y del mismo tamaño, "Contado $X".
 
     En filas bajas (densidad compacta) va todo en un renglón.
     """
+
+    @staticmethod
+    def _fuentes(base: QFont) -> Tuple[QFont, QFont]:
+        f1 = QFont(base)
+        f1.setBold(True)
+        f2 = QFont(base)
+        f2.setBold(True)
+        # Stock pone la letra en píxeles (pointSizeF() da -1): se respeta tal cual.
+        if base.pixelSize() > 0:
+            f2.setPixelSize(max(12, base.pixelSize()))
+        elif base.pointSizeF() > 0:
+            f2.setPointSizeF(max(9.0, base.pointSizeF()))
+        return f1, f2
+
+    def sizeHint(self, option, index):
+        hint = super().sizeHint(option, index)
+        precios = precios_de_celda(index)
+        if precios is None:
+            return hint
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        _f1, f2 = self._fuentes(opt.font)
+        ancho = QFontMetrics(f2).horizontalAdvance(f"Contado {fmt(precios[1])}") + 20
+        hint.setWidth(max(hint.width(), ancho))
+        return hint
 
     def paint(self, painter, option, index):
         precios = precios_de_celda(index)
@@ -111,25 +136,21 @@ class PrecioDelegate(QStyledItemDelegate):
             QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget
         )
         painter.save()
-        r = option.rect.adjusted(4, 2, -8, -2)
-        f1 = QFont(opt.font)
-        f1.setBold(True)
-        f2 = QFont(opt.font)
-        f2.setBold(True)
-        f2.setPointSizeF(max(7.0, opt.font.pointSizeF() * 0.85))
+        r = option.rect.adjusted(4, 1, -8, -1)
+        f1, f2 = self._fuentes(opt.font)
         color = index.data(Qt.ItemDataRole.ForegroundRole)
         color_lista = (
             color.color()
             if hasattr(color, "color")
             else (color if isinstance(color, QColor) else VERDE)
         )
-        txt_contado = f"contado {fmt(contado)}"
+        txt_contado = f"Contado {fmt(contado)}"
         if r.height() >= 30:
             mitad = r.height() // 2
             painter.setFont(f1)
             painter.setPen(color_lista)
             painter.drawText(
-                QRect(r.left(), r.top(), r.width(), mitad + 2),
+                QRect(r.left(), r.top(), r.width(), mitad + 1),
                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom,
                 texto,
             )

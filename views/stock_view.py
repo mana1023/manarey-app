@@ -3905,7 +3905,7 @@ QPushButton:disabled { background: rgba(245,158,11,0.05); color: #6c6c7a; border
                 header.setSectionResizeMode(col, QHeaderView.Stretch)
             fixed = {
                 7: max(60, scale(70)),  # Cant
-                8: max(90, scale(100)),  # Precio
+                8: max(140, scale(150)),  # Precio (+ "Contado $X" debajo)
                 9: max(50, scale(56)),  # +
                 10: max(50, scale(56)),  # -
                 11: max(120, scale(130)),  # Transferir

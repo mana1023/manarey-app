@@ -159,3 +159,64 @@ def test_cartel_silla_con_precio_de_juego_guardado():
     c = ca.construir_carteles([p])[0]
     assert (c["lista"], c["contado"]) == (200000, 180000)
     assert c["nota"] == "Precio por silla $34.000 · contado $31.000"
+
+
+# ---------------------------------------------------------------- tabla de medidas
+def _fam(nombre, medidas, material="pino", fab="ramon", pct=10):
+    return [
+        {"id": i, "nombre": nombre, "material": material, "fabricante": fab,
+         "medida": m, "precio_venta": pr, "desc_contado_pct": pct}
+        for i, (m, pr) in enumerate(medidas, start=1)
+    ]  # fmt: skip
+
+
+def test_medidas_se_ordenan_y_se_leen_bien():
+    assert ca.medida_legible("1,20m") == "1,20 m"
+    assert ca.medida_legible("80cm") == "80 cm"
+    assert ca.medida_legible("1,30") == "1,30 m"
+    assert ca.medida_legible("70x70") == "70 x 70"
+    assert ca.medida_legible("80 x 80") == "80 x 80"
+    fam = _fam("mesa eco", [("2m", 101000), ("70x70", 52000), ("1,20m", 78000),
+                            ("80cm", 55000)])  # fmt: skip
+    c = ca.construir_carteles(fam[:1], catalogo=fam, tabla_medidas=True)
+    assert len(c) == 1 and c[0]["tipo"] == "tabla"
+    assert [f[0] for f in c[0]["filas"]] == ["70 x 70", "80 cm", "1,20 m", "2 m"]
+    assert c[0]["filas"][-1] == ("2 m", 101000, 91000)
+
+
+def test_tabla_misma_medida_con_dos_precios_queda_el_mas_caro():
+    fam = _fam("mesa plegable", [("1,50", 76000), ("1,50m", 80000), ("2m", 88000)])
+    c = ca.construir_carteles(fam[:1], catalogo=fam, tabla_medidas=True)
+    assert [f[:2] for f in c[0]["filas"]] == [("1,50 m", 80000), ("2 m", 88000)]
+
+
+def test_tabla_una_por_familia_y_sin_tabla_si_hay_una_sola_medida():
+    fam = _fam("quesera", [("40cm", 41000), ("60cm", 45500)])
+    sola = _fam("mesa ovalada", [("1,30", 133500)], fab="alvaro")
+    for i, p in enumerate(sola):
+        p["id"] = 100 + i
+    cat = fam + sola
+    c = ca.construir_carteles(cat, catalogo=cat, tabla_medidas=True)
+    assert [k.get("tipo", "simple") for k in c] == ["tabla", "simple"]
+    # sin la opción, un cartel por producto
+    assert len(ca.construir_carteles(cat, catalogo=cat)) == 3
+
+
+def test_tabla_no_toca_sillas_ni_placares_con_alzada():
+    sillas = _fam(
+        "silla franchesca", [("std", 34000), ("alta", 36000)], material="caño"
+    )
+    c = ca.construir_carteles(sillas[:1], catalogo=sillas, tabla_medidas=True)
+    assert c[0].get("tipo") != "tabla"
+
+
+def test_tabla_sin_descuento_y_pdf(tmp_path):
+    fam = _fam("toallero", [("40cm", 31500), ("60cm", 40000)], pct=0)
+    c = ca.construir_carteles(fam[:1], catalogo=fam, tabla_medidas=True)
+    assert c[0]["contado"] is None and all(f[2] is None for f in c[0]["filas"])
+    con = _fam("toallero", [("40cm", 31500), ("60cm", 40000), ("80cm", 46500),
+                            ("1m", 53500)])  # fmt: skip
+    c2 = ca.construir_carteles(con[:1], catalogo=con, tabla_medidas=True)
+    for tam in ca.TAMANIOS:
+        ruta = ca.generar_pdf(c + c2, str(tmp_path / f"t_{tam}.pdf"), tamanio=tam)
+        assert os.path.getsize(ruta) > 1000

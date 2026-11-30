@@ -280,6 +280,16 @@ class CartelesDialog(QDialog):
         fila_sillas.addWidget(self.sillas_n)
         fila_sillas.addStretch()
         der.addLayout(fila_sillas)
+        self.tabla_medidas = QCheckBox(
+            "Varias medidas en un solo cartel\n(tabla con el precio de cada medida)"
+        )
+        self.tabla_medidas.setChecked(True)
+        self.tabla_medidas.setToolTip(
+            "Mesas, mesadas, toalleros, queseras, combos...: marcando una medida "
+            "sale un cartel con todas las medidas de ese producto."
+        )
+        self.tabla_medidas.toggled.connect(lambda *_: self._actualizar_resumen())
+        der.addWidget(self.tabla_medidas)
         self.con_alzada.toggled.connect(lambda *_: self._filtrar())
         self.sillas_juego.toggled.connect(lambda *_: self._filtrar())
         self.sillas_n.valueChanged.connect(lambda *_: self._filtrar())
@@ -485,15 +495,36 @@ class CartelesDialog(QDialog):
                 return clave
         return ca.TAMANIO_DEFECTO
 
-    def _actualizar_resumen(self):
+    def _cuantos_carteles(self) -> int:
+        """Carteles que van a salir (con la tabla de medidas, varios se juntan en uno)."""
         n = len(self.seleccion)
+        if not n or not getattr(self, "tabla_medidas", None):
+            return n
+        if not self.tabla_medidas.isChecked():
+            return n
+        try:
+            return len(self._armar_carteles(self.productos_seleccionados()))
+        except Exception:
+            return n
+
+    def _armar_carteles(self, sel: list) -> list:
+        return ca.construir_carteles(
+            sel,
+            catalogo=self.productos,
+            tabla_medidas=self.tabla_medidas.isChecked(),
+            **self._opciones(),
+        )
+
+    def _actualizar_resumen(self):
+        n = self._cuantos_carteles()
         conf = ca.TAMANIOS[self._tamanio()]
         por_hoja = conf["cols"] * conf["filas"]
         total = n * int(self.copias.value() if hasattr(self, "copias") else 1)
         hojas = (total + por_hoja - 1) // por_hoja if total else 0
         if hasattr(self, "estado") and self.productos:
             self.estado.setText(
-                f"{len(self.visibles)} productos en la lista · {n} marcados para cartel"
+                f"{len(self.visibles)} productos en la lista · "
+                f"{len(self.seleccion)} marcados para cartel"
             )
         if hasattr(self, "resumen"):
             self.resumen.setText(
@@ -553,14 +584,7 @@ class CartelesDialog(QDialog):
         if not sel:
             QMessageBox.information(self, "Carteles", "Marcá al menos un producto.")
             return
-        carteles = ca.construir_carteles(
-            sel,
-            con_alzada=self.con_alzada.isChecked(),
-            catalogo=self.productos,
-            sillas_por_juego=int(self.sillas_n.value())
-            if self.sillas_juego.isChecked()
-            else 0,
-        )
+        carteles = self._armar_carteles(sel)
         if not carteles:
             QMessageBox.warning(
                 self, "Carteles", "Los productos marcados no tienen precio cargado."
@@ -594,15 +618,17 @@ class CartelesDialog(QDialog):
         self.ultima_ruta = ruta
         # Anotar con qué precio salió cada cartel, para avisar cuándo reimprimir.
         filas = []
+        hoy = datetime.now().strftime("%d/%m")
         for c in carteles:
-            prod = c.get("_producto")
-            if prod is not None:
-                filas.append((ci.clave(prod), c["lista"], c["contado"]))
-                prod["_impreso"] = (
-                    c["lista"],
-                    c["contado"],
-                    datetime.now().strftime("%d/%m"),
-                )
+            # Cartel de tabla: cada medida cuenta como impresa con su precio.
+            impresos = c.get("_filas_productos") or (
+                [(c["_producto"], c["lista"], c["contado"])]
+                if c.get("_producto") is not None
+                else []
+            )
+            for prod, lista, contado in impresos:
+                filas.append((ci.clave(prod), lista, contado))
+                prod["_impreso"] = (lista, contado, hoy)
         ci.registrar(filas)
         self._filtrar()
 
