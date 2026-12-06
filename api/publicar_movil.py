@@ -1,4 +1,4 @@
-"""Publica una version nueva de la app movil del jefe.
+"""Publica una version nueva de una app movil (la del jefe o la de stock).
 
 Sube el APK a Vercel Blob (almacenamiento persistente, el mismo de las fotos)
 y registra la version en la base. La proxima vez que el jefe abra la app, le
@@ -6,6 +6,10 @@ va a ofrecer actualizarse sola.
 
 Uso:
     python api/publicar_movil.py <ruta_apk> <version_codigo> <version_nombre> ["notas"]
+    python api/publicar_movil.py --stock <ruta_apk> <version_codigo> <version_nombre> ["notas"]
+
+Con --stock publica la app "Manarey Stock" (tabla movil_version_stock, que se
+crea sola la primera vez); sin --stock, la app del jefe (tabla movil_version).
 
 Ejemplo:
     python api/publicar_movil.py C:\\...\\Manarey-Jefe.apk 2 1.0.1 "Arreglo del buscador"
@@ -26,14 +30,19 @@ BLOB_TOKEN = os.environ.get("BLOB_READ_WRITE_TOKEN", "")
 
 
 def main():
-    if len(sys.argv) < 4:
+    args = sys.argv[1:]
+    stock = "--stock" in args
+    args = [a for a in args if a != "--stock"]
+    if len(args) < 3:
         print(__doc__)
         sys.exit(1)
 
-    ruta_apk = sys.argv[1]
-    version_codigo = int(sys.argv[2])
-    version_nombre = sys.argv[3]
-    notas = sys.argv[4] if len(sys.argv) > 4 else ""
+    ruta_apk = args[0]
+    version_codigo = int(args[1])
+    version_nombre = args[2]
+    notas = args[3] if len(args) > 3 else ""
+    tabla = "movil_version_stock" if stock else "movil_version"
+    archivo = "manarey-stock" if stock else "manarey-jefe"
 
     if not os.path.exists(ruta_apk):
         print(f"No existe el APK: {ruta_apk}")
@@ -49,7 +58,7 @@ def main():
     # Subir a Vercel Blob. addRandomSuffix=1 para que cada version tenga su
     # propia URL y el celular no baje una cacheada.
     print("Subiendo a Vercel Blob...")
-    ruta_blob = f"app-movil/manarey-jefe-{version_codigo}.apk"
+    ruta_blob = f"app-movil/{archivo}-{version_codigo}.apk"
     resp = requests.put(
         f"https://blob.vercel-storage.com/{ruta_blob}",
         data=contenido,
@@ -70,16 +79,30 @@ def main():
     conn = get_connection()
     try:
         cur = conn.cursor()
+        if stock:
+            cur.execute(
+                """CREATE TABLE IF NOT EXISTS movil_version_stock (
+                       id SERIAL PRIMARY KEY,
+                       version_codigo INTEGER NOT NULL,
+                       version_nombre TEXT NOT NULL,
+                       url TEXT NOT NULL,
+                       notas TEXT DEFAULT '',
+                       obligatoria BOOLEAN DEFAULT FALSE,
+                       creada TIMESTAMPTZ DEFAULT now()
+                   )"""
+            )
+        # La tabla sale de una lista fija (nunca de lo que se escribe).
         cur.execute(
-            """INSERT INTO movil_version
+            f"""INSERT INTO {tabla}
                (version_codigo, version_nombre, url, notas)
                VALUES (%s, %s, %s, %s)""",
             (version_codigo, version_nombre, url, notas),
         )
         conn.commit()
+        quien = "los celulares con Manarey Stock" if stock else "el jefe"
         print(
             f"Version {version_nombre} (codigo {version_codigo}) publicada.\n"
-            "El jefe la va a ver la proxima vez que abra la app."
+            f"La van a ver {quien} la proxima vez que abran la app."
         )
     finally:
         put_connection(conn)

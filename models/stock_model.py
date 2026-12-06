@@ -2627,6 +2627,71 @@ def _marcar_encargos(data: List[dict], local: str, encargos=None) -> List[dict]:
         return data
 
 
+def aplicar_stock_combos(
+    data: List[dict], combo_defs: Dict[int, List[dict]], qty_map: Dict[int, int]
+) -> None:
+    """Pone en cada combo de `data` cuántos se pueden armar con sus piezas.
+
+    El combo no tiene stock propio: la columna `cantidad` de su fila en la base no
+    se actualiza nunca (casi siempre está en 0). La cantidad real es el mínimo de
+    (stock de cada pieza // piezas que lleva). Stock y la boleta usan esta misma
+    cuenta para mostrar el mismo número.
+    """
+    combo_by_id = {int(c.get("id") or 0): c for c in data if int(c.get("id") or 0) > 0}
+    for combo_id, items in (combo_defs or {}).items():
+        combo_row = combo_by_id.get(int(combo_id))
+        if combo_row is None:
+            continue
+        available = None
+        for it in items:
+            pid = int(it.get("producto_id") or 0)
+            qty_need = int(it.get("cantidad") or 0)
+            if pid <= 0 or qty_need <= 0:
+                available = 0
+                break
+            can_make = max(0, int(qty_map.get(pid, 0) or 0)) // qty_need
+            available = can_make if available is None else min(available, can_make)
+        combo_row["cantidad"] = int(available or 0)
+        combo_row["is_combo"] = 1
+        combo_row["combo_items"] = items
+        combo_row["combo_id"] = int(combo_id)
+
+
+def aplicar_stock_combos_desde_lista(products: List[dict]) -> None:
+    """Igual que en Stock, para una lista que ya trae todos los productos del local
+    (la de la boleta): las piezas salen de la misma lista, así si la lista ya
+    descontó lo reservado, el combo también lo respeta."""
+    por_local: Dict[str, List[dict]] = {}
+    for p in products or []:
+        if int(p.get("is_combo") or 0) == 1:
+            por_local.setdefault(str(p.get("local") or ""), []).append(p)
+    if not por_local:
+        return
+    qty_lista: Dict[int, int] = {}
+    for p in products:
+        try:
+            qty_lista[int(p.get("id") or 0)] = int(p.get("cantidad") or 0)
+        except Exception:
+            pass
+    for loc in por_local:
+        if not loc:
+            continue
+        defs = _get_combo_definitions(loc)
+        if not defs:
+            continue
+        faltan = [
+            int(it.get("producto_id") or 0)
+            for items in defs.values()
+            for it in items
+            if int(it.get("producto_id") or 0) > 0
+            and int(it.get("producto_id") or 0) not in qty_lista
+        ]
+        qty_map = dict(qty_lista)
+        if faltan:
+            qty_map.update(_get_qty_map_for_ids(loc, list(dict.fromkeys(faltan))))
+        aplicar_stock_combos(products, defs, qty_map)
+
+
 def get_stock_filtered(
     local: str,
     search: str = "",
@@ -2698,6 +2763,9 @@ def get_stock_filtered(
                     res = int(reservas.get(pid, 0) or 0)
                     if res > 0:
                         p["cantidad_reservada"] = res
+                        # Lo que hay en la base: la pantalla lo usa para no pisar
+                        # cambios hechos mientras se editaba.
+                        p["cantidad_real"] = qty
                         p["cantidad"] = max(0, qty - res)
         # Calcular stock virtual de combos
         try:
@@ -2723,31 +2791,7 @@ def get_stock_filtered(
                                 qty_map[pid] = max(
                                     0, int(qty_map.get(pid, 0)) - int(res or 0)
                                 )
-                combo_by_id = {
-                    int(c.get("id") or 0): c for c in data if int(c.get("id") or 0) > 0
-                }
-                for combo_id, items in combo_defs.items():
-                    if combo_id not in combo_by_id:
-                        continue
-                    available = None
-                    for it in items:
-                        pid = int(it.get("producto_id") or 0)
-                        qty_need = int(it.get("cantidad") or 0)
-                        if pid <= 0 or qty_need <= 0:
-                            available = 0
-                            break
-                        base_qty = int(qty_map.get(pid, 0))
-                        can_make = base_qty // qty_need
-                        available = (
-                            can_make if available is None else min(available, can_make)
-                        )
-                    if available is None:
-                        available = 0
-                    combo_row = combo_by_id[combo_id]
-                    combo_row["cantidad"] = int(available)
-                    combo_row["is_combo"] = 1
-                    combo_row["combo_items"] = items
-                    combo_row["combo_id"] = combo_id
+                aplicar_stock_combos(data, combo_defs, qty_map)
         except Exception as e:
             logger.error(f"Error calculando combos: {e}")
         if f_enc is not None:
@@ -3032,6 +3076,25 @@ def _pick_price(items: List[dict], keep: dict, field: str) -> int:
     return best
 
 
+def _cantidades_trabadas(
+    cur, conn, ph: str, ids: List[int]
+) -> Optional[Dict[int, int]]:
+    """Traba (FOR UPDATE) las filas y devuelve {id: cantidad} actual.
+
+    None en SQLite (no hace falta: no hay otras PCs escribiendo a la vez).
+    """
+    ids = [i for i in ids if i > 0]
+    if isinstance(conn, sqlite3.Connection) or not ids:
+        return None
+    marks = ",".join([ph] * len(ids))
+    cur.execute(
+        f"SELECT id, COALESCE(cantidad,0) FROM productos WHERE id IN ({marks}) "
+        f"ORDER BY id FOR UPDATE",
+        tuple(ids),
+    )
+    return {int(r[0]): int(r[1] or 0) for r in cur.fetchall()}
+
+
 def merge_duplicate_products(local: str) -> int:
     """
     Fusiona productos duplicados del mismo local (misma base, ignorando diferencias
@@ -3084,6 +3147,20 @@ def merge_duplicate_products(local: str) -> int:
                     keep_id = int(keep.get("id") or 0)
                     if keep_id <= 0:
                         continue
+                    # Cantidades AL MOMENTO de fusionar, con las filas trabadas: las
+                    # leídas al principio pueden tener segundos de antigüedad y, si en
+                    # el medio hubo una venta o un movimiento, se pisaba con la suma vieja.
+                    frescas = _cantidades_trabadas(
+                        cur, conn, ph, [int(it.get("id") or 0) for it in items]
+                    )
+                    if frescas is not None:
+                        items = [
+                            it for it in items if int(it.get("id") or 0) in frescas
+                        ]
+                        if keep_id not in frescas or len(items) <= 1:
+                            continue
+                        for it in items:
+                            it["cantidad"] = frescas[int(it.get("id") or 0)]
                     total_qty = 0
                     for it in items:
                         try:
@@ -3204,6 +3281,17 @@ def merge_exact_duplicate_products(local: str) -> int:
                     keep_id = int(keep.get("id") or 0)
                     if keep_id <= 0:
                         continue
+                    frescas = _cantidades_trabadas(
+                        cur, conn, ph, [int(it.get("id") or 0) for it in items]
+                    )
+                    if frescas is not None:
+                        items = [
+                            it for it in items if int(it.get("id") or 0) in frescas
+                        ]
+                        if keep_id not in frescas or len(items) <= 1:
+                            continue
+                        for it in items:
+                            it["cantidad"] = frescas[int(it.get("id") or 0)]
 
                     total_qty = 0
                     for it in items:
@@ -5323,7 +5411,8 @@ def change_state_quantity(
         cur.execute(
             _sql(
                 """
-            SELECT nombre,categoria,medida,estado,color,cantidad,precio_costo,precio_venta,local,COALESCE(fabricante,'')
+            SELECT nombre,categoria,medida,estado,color,cantidad,precio_costo,precio_venta,local,COALESCE(fabricante,''),
+                   COALESCE(material,'')
             FROM productos WHERE id=?
         """
             ),
@@ -5344,6 +5433,7 @@ def change_state_quantity(
             precio_venta,
             prod_local,
             fabricante,
+            material,
         ) = row
 
         if prod_local != local:
@@ -5427,11 +5517,20 @@ def change_state_quantity(
                 SELECT id,cantidad,precio_venta FROM productos
                  WHERE nombre=? AND categoria=? AND COALESCE(medida,'')=COALESCE(?,'')
                    AND estado=? AND COALESCE(color,'')=COALESCE(?,'') AND COALESCE(fabricante,'')=COALESCE(?,'')
-                   AND local=?
+                   AND COALESCE(material,'')=? AND local=?
                  LIMIT 1
             """
                 ),
-                (nombre, categoria, medida, nuevo_estado, color, fabricante, local),
+                (
+                    nombre,
+                    categoria,
+                    medida,
+                    nuevo_estado,
+                    color,
+                    fabricante,
+                    material,
+                    local,
+                ),
             )
             dest_row = cur.fetchone()
 
@@ -5464,8 +5563,8 @@ def change_state_quantity(
                     _sql(
                         """
                     INSERT INTO productos
-                    (nombre,categoria,medida,estado,color,cantidad,precio_costo,precio_venta,local,created_at,updated_at,fabricante)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                    (nombre,categoria,medida,estado,color,cantidad,precio_costo,precio_venta,local,created_at,updated_at,fabricante,material)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """
                     ),
                     (
@@ -5481,6 +5580,7 @@ def change_state_quantity(
                         ahora,
                         ahora,
                         fabricante,
+                        material or None,
                     ),
                 )
                 nuevo_producto_id = cur.lastrowid

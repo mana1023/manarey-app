@@ -549,6 +549,22 @@ def _map_combo_components_to_local(
                 qty = 0
             if qty <= 0:
                 continue
+            # Si la pieza del combo ya es de este local, es esa: buscar por nombre
+            # podía devolver otra parecida (LIMIT 1 sin orden) y descontar la
+            # equivocada, distinta de la que se usó para calcular el stock del combo.
+            try:
+                pid_directo = int(comp.get("producto_id") or 0)
+            except Exception:
+                pid_directo = 0
+            if pid_directo > 0:
+                cur.execute(
+                    f"SELECT id FROM productos WHERE id={ph} AND local={ph} "
+                    f"AND COALESCE(is_combo,0)=0",
+                    (pid_directo, local),
+                )
+                if cur.fetchone():
+                    out.append({"producto_id": pid_directo, "cantidad": qty})
+                    continue
             nombre = str(comp.get("producto_nombre") or "").strip()
             categoria = str(comp.get("producto_categoria") or "").strip()
             medida = str(comp.get("producto_medida") or "").strip()
@@ -1084,6 +1100,10 @@ def _validate_stock_for_entrega(expanded: List[Dict[str, Any]]) -> Tuple[bool, s
         conn = get_conn()
         cur = conn.cursor()
         insufficient = []
+        # Se suma por producto y local: si dos líneas de la venta salen del mismo
+        # producto del mismo local, antes se comparaba cada una por separado con el
+        # stock (5 <= 5 y 5 <= 5) y se entregaban 10 teniendo 5: quedaba en negativo.
+        requerido: Dict[Tuple[int, str], int] = {}
         for it in expanded:
             try:
                 pid = int(it.get("producto_id") or 0)
@@ -1097,6 +1117,8 @@ def _validate_stock_for_entrega(expanded: List[Dict[str, Any]]) -> Tuple[bool, s
             if not local:
                 insufficient.append(f"ID {pid}: local vacio")
                 continue
+            requerido[(pid, local)] = requerido.get((pid, local), 0) + qty
+        for (pid, local), qty in requerido.items():
             available = _get_stock_qty(cur, pid, local)
             if available < qty:
                 insufficient.append(

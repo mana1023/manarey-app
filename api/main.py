@@ -24,11 +24,36 @@ from fastapi import (  # noqa: E402
     Query,
     UploadFile,
 )
+from fastapi.middleware.gzip import GZipMiddleware  # noqa: E402
 from fastapi.responses import FileResponse  # noqa: E402
 
+from api.stock_app import precalentar as precalentar_stock  # noqa: E402
+from api.stock_app import router as router_stock  # noqa: E402
+from api.stock_app import router_admin as router_stock_admin  # noqa: E402
+from api.stock_app import router_libre as router_stock_libre  # noqa: E402
 from models.db import get_connection, put_connection  # noqa: E402
 
 app = FastAPI(title="Manarey API", version="1.0.0")
+
+# Las listas grandes (todo el stock) viajan comprimidas: ~10 veces menos datos,
+# clave para que el celular cargue rápido con datos móviles.
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+# Solo para probar la app en el navegador de la PC (nunca en el servidor).
+if os.environ.get("MANAREY_CORS_DEV") == "1":
+    from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origin_regex=r"http://(localhost|127\.0\.0\.1)(:\d+)?",
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+# App "Manarey Stock" (celular de los jefes, solo stock): /sa/...
+app.include_router(router_stock_libre)
+app.include_router(router_stock)
+app.include_router(router_stock_admin)
 
 API_TOKEN = os.environ.get("MANAREY_API_TOKEN", "")
 # En un servidor real el token es OBLIGATORIO: sin el, cualquiera que
@@ -62,6 +87,9 @@ def _hoy() -> str:
 
 @app.get("/health")
 def health():
+    # El despertador de Supabase llama acá cada 5 minutos: de paso deja
+    # armada la lista de stock para que los celulares no esperen.
+    precalentar_stock()
     conn = get_connection()
     try:
         cur = conn.cursor()
@@ -702,9 +730,6 @@ def responder_mensaje(datos: dict):
 # FOTOS DE PRODUCTOS
 # ---------------------------------------------------------------------------
 
-# Token de Vercel Blob, donde ya viven las 234 fotos que usa la web.
-BLOB_TOKEN = os.environ.get("BLOB_READ_WRITE_TOKEN", "")
-
 
 @app.post("/productos/{producto_id}/foto", dependencies=[Depends(auth)])
 async def subir_foto(producto_id: int, archivo: UploadFile = File(...)):
@@ -713,79 +738,11 @@ async def subir_foto(producto_id: int, archivo: UploadFile = File(...)):
     Va al mismo lugar que las fotos de la web (Vercel Blob), asi la foto
     aparece tanto en la app como en la pagina, sin duplicar nada.
     """
-    if not BLOB_TOKEN:
-        raise HTTPException(
-            503,
-            "Falta configurar el guardado de fotos (BLOB_READ_WRITE_TOKEN).",
-        )
+    from api.fotos import guardar_foto
 
     contenido = await archivo.read()
-    if not contenido:
-        raise HTTPException(400, "La foto llego vacia")
-    if len(contenido) > 12 * 1024 * 1024:
-        raise HTTPException(400, "La foto es demasiado grande (max 12 MB)")
-
-    tipo = archivo.content_type or "image/jpeg"
-    ext = tipo.split("/")[-1].split("+")[0] or "jpg"
-
-    conn = get_connection()
-    try:
-        cur = conn.cursor()
-        # La clave con la que la web enlaza foto y producto
-        cur.execute(
-            """
-            SELECT md5(concat_ws('|',
-                     lower(trim(nombre)),
-                     lower(coalesce(trim(medida), '')),
-                     lower(coalesce(trim(color), '')))) AS clave,
-                   nombre
-            FROM productos WHERE id = %s
-            """,
-            (producto_id,),
-        )
-        filas = _rows(cur)
-        if not filas:
-            raise HTTPException(404, "Producto no encontrado")
-        clave = filas[0]["clave"]
-
-        # Subir a Vercel Blob (misma convencion de nombre que la web)
-        import requests
-
-        ruta = f"productos/{clave}-main.{ext}"
-        resp = requests.put(
-            f"https://blob.vercel-storage.com/{ruta}",
-            data=contenido,
-            headers={
-                "Authorization": f"Bearer {BLOB_TOKEN}",
-                "x-content-type": tipo,
-                "x-add-random-suffix": "0",
-                "x-api-version": "7",
-            },
-            timeout=60,
-        )
-        if resp.status_code >= 300:
-            raise HTTPException(502, f"No se pudo guardar la foto ({resp.status_code})")
-        url = resp.json().get("url")
-        if not url:
-            raise HTTPException(502, "El guardado no devolvio la direccion")
-
-        # Enlazar la foto con el producto (crea la fila si no existia)
-        cur.execute(
-            """
-            INSERT INTO productos_web_metadata (product_key, image_data,
-                                                images_data, updated_at)
-            VALUES (%s, %s, %s, now())
-            ON CONFLICT (product_key) DO UPDATE
-              SET image_data = EXCLUDED.image_data,
-                  images_data = EXCLUDED.images_data,
-                  updated_at = now()
-            """,
-            (clave, url, f'["{url}"]'),
-        )
-        conn.commit()
-        return {"ok": True, "url": url}
-    finally:
-        put_connection(conn)
+    url = guardar_foto(producto_id, contenido, archivo.content_type)
+    return {"ok": True, "url": url}
 
 
 # ---------------------------------------------------------------------------
@@ -1409,3 +1366,24 @@ def remito(venta_id: int):
 
     ok, resultado = ventas_model.generar_pdf_remito(venta_id)
     return _entregar_pdf(ok, resultado, f"remito-{venta_id}")
+
+
+# ---------------------------------------------------------------------------
+# Versión web de "Manarey Stock" (iPhone y Android): https://<servidor>/s/
+# Los archivos se generan con manarey_stock/publicar_web.ps1. Va al final
+# para que ninguna ruta de la API quede tapada.
+# ---------------------------------------------------------------------------
+_WEB_STOCK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web_stock")
+if os.path.isdir(_WEB_STOCK):
+    from starlette.staticfiles import StaticFiles  # noqa: E402
+
+    class _WebStock(StaticFiles):
+        """Pide siempre confirmar si hay versión nueva (con ETag: si no
+        cambió, el servidor contesta "igual" sin mandar el archivo)."""
+
+        async def get_response(self, path, scope):
+            resp = await super().get_response(path, scope)
+            resp.headers["Cache-Control"] = "no-cache"
+            return resp
+
+    app.mount("/s", _WebStock(directory=_WEB_STOCK, html=True), name="web_stock")

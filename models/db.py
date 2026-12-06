@@ -307,7 +307,15 @@ def get_connection():
         )
     _init_pool_if_needed()
     if _pool:
-        conn = _pool.getconn()
+        try:
+            conn = _pool.getconn()
+        except psycopg2.pool.PoolError:
+            # Pool lleno (muchas operaciones a la vez): antes esto tiraba error y
+            # la operación no se hacía (en una entrega, el descuento de stock se
+            # salteaba sin aviso). Se usa una conexión aparte; put_connection la
+            # cierra al devolverla porque no es del pool.
+            logger.warning("Pool de conexiones lleno; usando una conexion directa.")
+            return _new_direct_connection()
         if _usada_hace_poco(conn) or _is_conn_alive(conn):
             return conn
         _ULTIMO_USO.pop(id(conn), None)

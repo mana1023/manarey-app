@@ -237,6 +237,32 @@ _start_commit_worker()
 atexit.register(flush_commits)
 
 
+def _commit_ahora(conn) -> tuple:
+    """Confirma en la base YA y devuelve la conexión al pool.
+
+    Antes el commit iba a una cola en otro hilo y la función respondía "listo"
+    sin esperar: si el commit fallaba el movimiento se perdía sin aviso, la
+    pantalla podía recargar antes de que estuviera guardado (y mostrar el valor
+    viejo) y cada movimiento retenía una conexión, agotando el pool. Devuelve
+    (True, "") o (False, mensaje).
+    """
+    try:
+        conn.commit()
+        return True, ""
+    except Exception as e:
+        logger.error(f"Commit error: {e}")
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return False, f"No se pudo guardar en la base: {e}"
+    finally:
+        try:
+            db.put_connection(conn)
+        except Exception:
+            pass
+
+
 def _ph(conn):
     return "?" if isinstance(conn, sqlite3.Connection) else "%s"
 
@@ -610,22 +636,48 @@ def execute_increment(payload):
         if not pid or delta == 0:
             db.put_connection(conn)
             return False, "Payload invalido"
+        # Si la pantalla manda la cantidad que estaba viendo, el cambio solo se
+        # aplica si en la base sigue igual: si mientras tanto hubo una venta o un
+        # movimiento desde otra PC, se avisa en vez de pisarlo con una cuenta vieja.
+        esperada = payload.get("cantidad_esperada")
+        try:
+            esperada = None if esperada is None else int(esperada)
+        except Exception:
+            esperada = None
 
         ph = _ph(conn)
         cur = conn.cursor()
+        cond_esperada = f" AND cantidad = {ph}" if esperada is not None else ""
+        params = [delta, pid, local, local]
+        if esperada is not None:
+            params.append(esperada)
         cur.execute(
             f"""
             UPDATE productos
                SET cantidad = cantidad + {ph},
                    updated_at = CURRENT_TIMESTAMP
-             WHERE id = {ph} AND ({ph} = '' OR local = {ph})
+             WHERE id = {ph} AND ({ph} = '' OR local = {ph}){cond_esperada}
          RETURNING cantidad, local
             """,
-            (delta, pid, local, local),
+            tuple(params),
         )
         row = cur.fetchone()
         if not row:
+            actual = None
+            if esperada is not None:
+                cur.execute(
+                    f"SELECT cantidad FROM productos WHERE id = {ph} AND ({ph} = '' OR local = {ph})",
+                    (pid, local, local),
+                )
+                r = cur.fetchone()
+                actual = int(r[0] or 0) if r else None
             conn.rollback()
+            if actual is not None:
+                return (
+                    False,
+                    f"El stock cambió mientras lo editabas (ahora hay {actual}). "
+                    "No se guardó: revisá y volvé a cargarlo.",
+                )
             return False, "Producto no encontrado"
         new_qty, effective_local = row
 
@@ -647,8 +699,10 @@ def execute_increment(payload):
                 payload.get("grupo_id"),
             ),
         )
-        _enqueue_commit(conn)
         should_return_conn = False
+        ok, err = _commit_ahora(conn)
+        if not ok:
+            return False, err
         return True, f"Cantidad modificada: {delta} (ahora {new_qty})"
     except Exception as e:
         try:
@@ -941,8 +995,10 @@ def execute_update_field(payload):
                     f"UPDATE productos SET cantidad = cantidad + {ph}, updated_at=CURRENT_TIMESTAMP WHERE id={ph}",
                     (int(current_qty or 0), dup_id),
                 )
-                _enqueue_commit(conn)
                 should_return_conn = False
+                ok_c, err_c = _commit_ahora(conn)
+                if not ok_c:
+                    return False, err_c
                 return True, "Campo actualizado"
 
             # Si el codigo ya lo usa otro producto distinto en el mismo local, abortar con
@@ -999,8 +1055,10 @@ def execute_update_field(payload):
                             f"UPDATE productos SET cantidad = cantidad + {ph}, updated_at=CURRENT_TIMESTAMP WHERE id={ph}",
                             (int(current_qty or 0), conflict_id),
                         )
-                        _enqueue_commit(conn)
                         should_return_conn = False
+                        ok_c, err_c = _commit_ahora(conn)
+                        if not ok_c:
+                            return False, err_c
                         return True, "Campo actualizado"
                     conflict_nombre = (conflict[1] or "").strip()
                     conflict_categoria = (conflict[3] or "").strip()
@@ -1159,8 +1217,10 @@ def execute_update_field(payload):
             except Exception:
                 pass
 
-        _enqueue_commit(conn)
         should_return_conn = False
+        ok_c, err_c = _commit_ahora(conn)
+        if not ok_c:
+            return False, err_c
         return True, "Campo actualizado"
     except Exception as e:
         try:
@@ -1215,8 +1275,10 @@ def execute_delete_product(payload):
             conn.rollback()
             return False, "Producto no encontrado en este local"
 
-        _enqueue_commit(conn)
         should_return_conn = False
+        ok, err = _commit_ahora(conn)
+        if not ok:
+            return False, err
         logger.info(
             f"Producto {pid} eliminado por {usuario} en local {local or 'cualquiera'}"
         )
@@ -1236,8 +1298,86 @@ def execute_delete_product(payload):
                 pass
 
 
+def _norm_attr(val) -> str:
+    """Texto comparable: minúsculas, sin espacios de más (None == '')."""
+    return " ".join(str(val or "").strip().lower().split())
+
+
+_ATTRS_TRANSFER = (
+    "nombre",
+    "categoria",
+    "medida",
+    "estado",
+    "color",
+    "fabricante",
+    "material",
+    "codigo",
+    "precio_venta",
+    "precio_costo",
+    "descripcion",
+)
+
+
+def _buscar_destino_transferencia(cur, ph, cols, src: dict, to_local: str):
+    """Elige en el local destino el MISMO producto que el de origen.
+
+    Antes se buscaba solo por nombre/categoría/medida/estado/color, exacto y con
+    LIMIT 1 sin orden: si en el destino había dos con esos datos (otro fabricante,
+    otro código, mayúsculas distintas) las unidades podían ir a parar al producto
+    equivocado o a uno nuevo "pelado" (sin fabricante ni código).
+    """
+    codigo = (src.get("codigo") or "").strip()
+    combo_cond = " AND COALESCE(is_combo,0)=0" if "is_combo" in cols else ""
+    # 1) El código es único por local: si coincide, es ese.
+    if codigo and "codigo" in cols:
+        cur.execute(
+            f"SELECT id FROM productos WHERE local={ph} AND TRIM(codigo)={ph}"
+            f"{combo_cond} ORDER BY id LIMIT 1",
+            (to_local, codigo),
+        )
+        r = cur.fetchone()
+        if r:
+            return int(r[0])
+
+    def _col(c):
+        return f"COALESCE({c},'')" if c in cols else "''"
+
+    cur.execute(
+        f"SELECT id, nombre, categoria, COALESCE(medida,''), COALESCE(estado,''), "
+        f"COALESCE(color,''), {_col('fabricante')}, {_col('material')}, {_col('codigo')} "
+        f"FROM productos WHERE local={ph} AND LOWER(TRIM(nombre))=LOWER(TRIM({ph}))"
+        f"{combo_cond} ORDER BY id",
+        (to_local, src.get("nombre") or ""),
+    )
+    base_src = tuple(
+        _norm_attr(src.get(k))
+        for k in ("nombre", "categoria", "medida", "estado", "color")
+    )
+    extra_src = tuple(
+        _norm_attr(src.get(k)) for k in ("fabricante", "material", "codigo")
+    )
+    exactos, compatibles = [], []
+    for r in cur.fetchall():
+        base = tuple(_norm_attr(v) for v in r[1:6])
+        if base != base_src:
+            continue
+        extra = tuple(_norm_attr(v) for v in r[6:9])
+        if extra == extra_src:
+            exactos.append(int(r[0]))
+            continue
+        # Fabricante, material o código distintos (y cargados en los dos) = otro producto.
+        if any(a and b and a != b for a, b in zip(extra, extra_src)):
+            continue
+        compatibles.append(int(r[0]))
+    if exactos:
+        return exactos[0]
+    if len(compatibles) == 1:
+        return compatibles[0]
+    return None
+
+
 def execute_transfer(payload):
-    """Transfer stock between locals atomically."""
+    """Transfiere stock entre locales en una sola transacción, confirmada al volver."""
     conn = _get_conn()
     should_return_conn = True
     try:
@@ -1246,12 +1386,33 @@ def execute_transfer(payload):
         from_local = payload.get("from_local") or payload.get("local") or ""
         to_local = payload.get("to_local") or ""
         usuario = payload.get("usuario") or "sistema"
-        if not pid or not cantidad or not to_local:
-            db.put_connection(conn)
+        if not pid or cantidad <= 0 or not to_local:
             return False, "Payload invalido para transfer"
+        if _norm_attr(from_local) == _norm_attr(to_local):
+            return False, "El local de origen y el de destino son el mismo"
 
         cur = conn.cursor()
         ph = _ph(conn)
+        es_sqlite = isinstance(conn, sqlite3.Connection)
+        cols = _get_product_columns(conn, cur)
+        sel = ", ".join(c if c in cols else "NULL" for c in _ATTRS_TRANSFER)
+        combo_sel = "COALESCE(is_combo,0)" if "is_combo" in cols else "0"
+        # Se traba la fila de origen y se leen sus datos de la base (no de la
+        # pantalla, que puede estar desactualizada).
+        cur.execute(
+            f"SELECT {sel}, {combo_sel} FROM productos WHERE id={ph} AND local={ph}"
+            f"{'' if es_sqlite else ' FOR UPDATE'}",
+            (pid, from_local),
+        )
+        src_row = cur.fetchone()
+        if not src_row:
+            conn.rollback()
+            return False, "El producto no existe en el local de origen"
+        src = dict(zip(_ATTRS_TRANSFER, src_row[: len(_ATTRS_TRANSFER)]))
+        if int(src_row[-1] or 0) == 1:
+            conn.rollback()
+            return False, "No se puede transferir un combo"
+
         cur.execute(
             f"""
             UPDATE productos
@@ -1263,54 +1424,43 @@ def execute_transfer(payload):
         )
         row = cur.fetchone()
         if not row:
+            cur.execute(f"SELECT cantidad FROM productos WHERE id={ph}", (pid,))
+            r = cur.fetchone()
             conn.rollback()
-            return False, "Stock insuficiente en origen"
-        new_qty_src = row[0]
+            hay = int(r[0] or 0) if r else 0
+            return False, f"Stock insuficiente en {from_local}: hay {hay}"
+        new_qty_src = int(row[0])
 
-        cur.execute(
-            f"""
-            SELECT id, cantidad FROM productos
-             WHERE nombre={ph} AND categoria={ph} AND COALESCE(medida,'')=COALESCE({ph},'')
-               AND estado={ph} AND COALESCE(color,'')=COALESCE({ph},'') AND local={ph}
-             LIMIT 1
-            """,
-            (
-                payload.get("nombre"),
-                payload.get("categoria"),
-                payload.get("medida"),
-                payload.get("estado"),
-                payload.get("color"),
-                to_local,
-            ),
-        )
-        dest_row = cur.fetchone()
-        if dest_row:
-            dest_pid, dest_qty = dest_row
-            new_qty_dst = int(dest_qty) + cantidad
+        dest_pid = _buscar_destino_transferencia(cur, ph, cols, src, to_local)
+        if dest_pid:
+            # Suma relativa: si en el destino entró o salió algo recién, no se pisa.
             cur.execute(
-                f"UPDATE productos SET cantidad={ph}, updated_at=CURRENT_TIMESTAMP WHERE id={ph}",
-                (new_qty_dst, dest_pid),
+                f"UPDATE productos SET cantidad = COALESCE(cantidad,0) + {ph}, "
+                f"updated_at=CURRENT_TIMESTAMP WHERE id={ph} RETURNING cantidad",
+                (cantidad, dest_pid),
             )
+            new_qty_dst = int(cur.fetchone()[0])
         else:
+            # No existe en el destino: se crea con TODOS los datos del de origen.
+            ins_cols = [c for c in _ATTRS_TRANSFER if c in cols]
+            vals = []
+            for c in ins_cols:
+                v = src.get(c)
+                if c in ("codigo", "medida", "color") and not str(v or "").strip():
+                    v = None
+                if c in ("precio_venta", "precio_costo"):
+                    v = v or 0
+                vals.append(v)
+            if "nombre" not in ins_cols or not src.get("nombre"):
+                conn.rollback()
+                return False, "El producto de origen no tiene nombre"
             cur.execute(
-                f"""
-                INSERT INTO productos
-                (nombre, categoria, medida, estado, color, cantidad, precio_venta, local, created_at, updated_at)
-                VALUES ({ph},{ph},{ph},{ph},{ph},{ph},{ph},{ph},CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
-                RETURNING id
-                """,
-                (
-                    payload.get("nombre"),
-                    payload.get("categoria"),
-                    payload.get("medida"),
-                    payload.get("estado"),
-                    payload.get("color"),
-                    cantidad,
-                    payload.get("precio_venta") or 0,
-                    to_local,
-                ),
+                f"INSERT INTO productos ({', '.join(ins_cols)}, cantidad, local, created_at, updated_at) "
+                f"VALUES ({', '.join([ph] * len(ins_cols))}, {ph}, {ph}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) "
+                f"RETURNING id",
+                tuple(vals) + (cantidad, to_local),
             )
-            dest_pid = cur.fetchone()[0]
+            dest_pid = int(cur.fetchone()[0])
             new_qty_dst = cantidad
 
         grupo_id = payload.get("grupo_id") or str(uuid.uuid4())
@@ -1356,8 +1506,10 @@ def execute_transfer(payload):
                 grupo_id,
             ),
         )
-        _enqueue_commit(conn)
         should_return_conn = False
+        ok, err = _commit_ahora(conn)
+        if not ok:
+            return False, err
         return True, "Transferencia completada"
     except Exception as e:
         try:
